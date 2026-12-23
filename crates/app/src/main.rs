@@ -209,7 +209,7 @@ fn main() {
         }
     }
 
-    tracing_subscriber::fmt().with_env_filter(std::env::var("RUST_LOG").unwrap_or_else(|_| "info".into())).init();
+    tracing_subscriber::fmt().with_env_filter(skutrix_books_server::log_filter(std::env::var("RUST_LOG").ok())).init();
 
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_main_window(app)))

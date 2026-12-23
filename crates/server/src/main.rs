@@ -55,7 +55,7 @@ enum Command {
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     // To stderr: the bridge's stdout is for messages only.
-    tracing_subscriber::fmt().with_writer(std::io::stderr).with_env_filter(std::env::var("RUST_LOG").unwrap_or_else(|_| "info".into())).init();
+    tracing_subscriber::fmt().with_writer(std::io::stderr).with_env_filter(skutrix_books_server::log_filter(std::env::var("RUST_LOG").ok())).init();
     let cli = Cli::parse();
     match cli.command {
         Command::Serve { addr, web_dir, show_ui_token, no_harness } => {

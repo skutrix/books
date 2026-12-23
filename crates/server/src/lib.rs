@@ -58,6 +58,12 @@ pub struct Config {
     pub releases: Option<String>,
 }
 
+/// What goes into the log: what RUST_LOG asks for, but never what passes between the app and a mail server,
+/// which `async-imap` would write down with the password and the mail itself.
+pub fn log_filter(asked: Option<String>) -> String {
+    format!("{},async_imap::imap_stream=off", asked.unwrap_or_else(|| "info".into()))
+}
+
 pub struct Running {
     pub addr: SocketAddr,
     /// A fresh human-role token for the local UI. Earlier UI tokens are revoked.
