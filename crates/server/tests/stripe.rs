@@ -14,7 +14,7 @@ use axum::{Json, Router};
 use reqwest::Client;
 use serde_json::{json, Value};
 
-const KEY: &str = "rk_test_51AbCdEfGhIjKlMnOpQrStUvWx";
+const KEY: &str = "rk_test_an_invented_key_UvWx";
 
 /// What the stand-in Stripe holds and what it was asked.
 #[derive(Default)]
@@ -166,7 +166,7 @@ async fn a_connected_stripe_account_syncs_and_the_key_stays_in_the_secret_store(
     assert_eq!(w.api(&maker, "POST", &format!("{base}/connect"), Some(good.clone())).await.0, StatusCode::FORBIDDEN);
     let (status, _) = w.api(&ui, "POST", &format!("{bank_accounts}/{}/connection/connect", checking["id"]), Some(good.clone())).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
-    for bad in ["pk_test_51AbCdEfGhIjKlMnOpQrStUvWx", "rk_test_51AbCdEfGhIjKlMnOpQrStWRONG", "not a key"] {
+    for bad in ["pk_test_an_invented_key_UvWx", "rk_test_an_invented_key_WRONG", "not a key"] {
         let (status, reply) = w.api(&ui, "POST", &format!("{base}/connect"), Some(json!({ "credentials": { "api_key": bad } }))).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{reply}");
         assert!(!reply.to_string().contains(bad), "an error must not repeat the key: {reply}");
@@ -253,7 +253,7 @@ async fn a_connected_stripe_account_syncs_and_the_key_stays_in_the_secret_store(
     assert_eq!(w.api(&maker, "POST", &format!("{base}/auto-sync"), Some(json!({ "on": true }))).await.0, StatusCode::FORBIDDEN);
 
     // A key that Stripe stops accepting is reported and recorded, without the key.
-    w.fake.lock().unwrap().key = "rk_test_rotatedAwayFromTheOldOne".into();
+    w.fake.lock().unwrap().key = "rk_test_an_invented_key_rotated".into();
     let (status, failure) = w.api(&ui, "POST", &format!("{base}/sync"), None).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert!(failure.to_string().contains("did not accept the key") && !failure.to_string().contains("rk_test"), "{failure}");
@@ -331,7 +331,7 @@ async fn disconnecting_removes_the_key() {
     assert_eq!(w.api(&ui, "POST", &format!("{base}/sync"), None).await.1["new_transactions"], 2);
 
     // Replacing the key overwrites the old one rather than leaving it behind.
-    let replacement = "rk_test_51ZyXwVuTsRqPoNmLkJiHgFe";
+    let replacement = "rk_test_another_made_up_key_HgFe";
     w.fake.lock().unwrap().key = replacement.into();
     let (status, connection) = w.api(&ui, "POST", &format!("{base}/connect"), Some(json!({ "credentials": { "api_key": replacement } }))).await;
     assert_eq!((status, &connection["credential_hint"]), (StatusCode::OK, &json!("restricted key ending HgFe")));
