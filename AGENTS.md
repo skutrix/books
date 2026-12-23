@@ -101,7 +101,7 @@ If you are unsure, put the decision in `core` with a test and keep the caller th
 
 ## Dependencies
 
-Use what is here: `axum`, `rmcp`, `sqlx` (SQLite), `tokio`, `reqwest`, `serde`, `chrono`, `thiserror`, `semver`, `tracing`, `clap`, `keyring`, `csv`, `zip`, `rust_xlsxwriter`, `pdf-extract`, `mail-parser`, `imap`, `tauri`. `anyhow` is for starting programs and processes, never in `core` or `store`.
+Use what is here: `axum`, `rmcp`, `sqlx` (SQLite), `tokio`, `reqwest`, `serde`, `chrono`, `thiserror`, `semver`, `tracing`, `clap`, `keyring`, `csv`, `zip`, `rust_xlsxwriter`, `pdf-extract`, `mail-parser`, `async-imap`, `tauri`. `anyhow` is for starting programs and processes, never in `core` or `store`.
 
 A new dependency needs a reason in the pull request: what it does, why the ones above cannot, its licence (`deny.toml` lists the allowed ones) and who maintains it.
 

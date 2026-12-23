@@ -9,15 +9,20 @@
 //! Message text is data. Nothing in a message is ever followed as an
 //! instruction, and no model reads the mail here: the rules do.
 
-use std::io::{Read, Write};
+use std::fmt::Debug;
+use std::io::{self, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
+use std::pin::Pin;
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use skutrix_books_core::docfacts::{self, Financial};
 use skutrix_books_core::DocumentKind;
 use skutrix_books_core::doctext;
+use async_imap::imap_proto::{AttributeValue, Capability, MailboxDatum, NameAttribute, Response, ResponseCode, Status};
 use chrono::NaiveDate;
 use mail_parser::{MessageParser, PartKind};
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 /// Messages larger than this are skipped: no invoice is that large.
 const MAX_MESSAGE_BYTES: u32 = 25 * 1024 * 1024;
@@ -88,15 +93,22 @@ impl Imap {
         Ok(stream)
     }
 
-    fn with_session<R>(&self, access: &MailAccess, work: impl FnOnce(&mut dyn Mail) -> Result<R, String>) -> Result<R, String> {
+    /// Signs in, does the work and signs out. All of it happens on the calling thread, which waits.
+    fn with_session<R>(&self, access: &MailAccess, work: impl AsyncFnOnce(&mut Session) -> Result<R, String>) -> Result<R, String> {
         let stream = self.stream(access)?;
-        if self.tls {
+        let wire: Box<dyn Wire> = if self.tls {
             let tls = native_tls::TlsConnector::new().map_err(|e| format!("an encrypted connection could not be set up: {e}"))?;
-            let stream = tls.connect(&access.host, stream).map_err(|e| format!("the mail server {} did not offer a trusted encrypted connection: {e}", access.host))?;
-            session(imap::Client::new(stream), access, work)
+            Box::new(tls.connect(&access.host, stream).map_err(|e| format!("the mail server {} did not offer a trusted encrypted connection: {e}", access.host))?)
         } else {
-            session(imap::Client::new(stream), access, work)
-        }
+            Box::new(stream)
+        };
+        let waiting = tokio::runtime::Builder::new_current_thread().build().map_err(|e| format!("reading mail could not be started: {e}"))?;
+        waiting.block_on(async {
+            let mut session = Session::sign_in(Blocking(wire), access).await?;
+            let result = work(&mut session).await;
+            let _ = session.0.logout().await;
+            result
+        })
     }
 }
 
@@ -106,74 +118,169 @@ impl Default for Imap {
     }
 }
 
-fn said(e: imap::Error) -> String {
-    match e {
-        imap::Error::No(text) | imap::Error::Bad(text) => format!("the mail server answered: {}", text.trim()),
-        imap::Error::Io(e) => format!("the connection to the mail server broke: {e}"),
-        other => format!("the mail server could not be read: {other}"),
+trait Wire: Read + Write + Debug + Send {}
+impl<T: Read + Write + Debug + Send> Wire for T {}
+
+/// A connection for `async-imap`, which expects one that can be left and come back to. This one waits instead:
+/// reading mail has a thread to itself, and the socket's own time limits end a wait that gets nowhere.
+#[derive(Debug)]
+struct Blocking(Box<dyn Wire>);
+
+impl AsyncRead for Blocking {
+    fn poll_read(mut self: Pin<&mut Self>, _: &mut Context<'_>, into: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
+        let read = loop {
+            match self.0.read(into.initialize_unfilled()) {
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                other => break other?,
+            }
+        };
+        into.advance(read);
+        Poll::Ready(Ok(()))
     }
 }
 
-/// The part of an IMAP session this reader uses, whatever the connection under it.
-trait Mail {
-    fn folder(&mut self) -> Result<String, String>;
-    fn examine(&mut self, folder: &str) -> Result<u32, String>;
-    fn gmail(&mut self) -> bool;
-    fn search(&mut self, query: &str) -> Result<Vec<u32>, String>;
-    fn sizes(&mut self, uids: &[u32]) -> Result<Vec<(u32, u32)>, String>;
-    fn bodies(&mut self, uids: &[u32]) -> Result<Vec<RawMail>, String>;
+impl AsyncWrite for Blocking {
+    fn poll_write(mut self: Pin<&mut Self>, _: &mut Context<'_>, bytes: &[u8]) -> Poll<io::Result<usize>> {
+        Poll::Ready(self.0.write(bytes))
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(self.0.flush())
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<io::Result<()>> {
+        self.poll_flush(context)
+    }
+}
+
+fn said(e: async_imap::error::Error) -> String {
+    match e {
+        async_imap::error::Error::Io(e) if e.kind() != io::ErrorKind::Other => format!("the connection to the mail server broke: {e}"),
+        async_imap::error::Error::ConnectionLost => "the mail server ended the connection".into(),
+        // The library's own words quote what it was reading, which can be somebody's mail.
+        _ => "the mail server sent an answer that could not be read".into(),
+    }
+}
+
+/// A mailbox after signing in, as far as this reader uses one.
+struct Session(async_imap::Session<Blocking>);
+
+impl Session {
+    async fn sign_in(connection: Blocking, access: &MailAccess) -> Result<Session, String> {
+        let mut client = async_imap::Client::new(connection);
+        client.read_response().await.map_err(|e| said(e.into()))?.ok_or_else(|| said(async_imap::error::Error::ConnectionLost))?;
+        let session = client.login(&access.address, &access.password).await.map_err(|(e, _)| match e {
+            async_imap::error::Error::No(_) | async_imap::error::Error::Bad(_) => {
+                "the mail server did not accept this address and password. For Google, use an app password, not your account password, and check that IMAP is allowed for the account".to_string()
+            }
+            other => said(other),
+        })?;
+        Ok(Session(session))
+    }
+
+    /// Sends a command and hands over the answers to it. The library's own commands for lists, searches and messages
+    /// do not look at how the server ends its answer, so what it refused would look like mail that is not there.
+    async fn ask(&mut self, command: &str, mut answer: impl FnMut(&Response)) -> Result<(), String> {
+        let id = self.0.run_command(command).await.map_err(said)?;
+        loop {
+            let next = self.0.read_response().await.map_err(|e| said(e.into()))?.ok_or_else(|| said(async_imap::error::Error::ConnectionLost))?;
+            match next.parsed() {
+                Response::Done { tag, status: Status::Ok, .. } if *tag == id => return Ok(()),
+                Response::Done { tag, outcome, .. } if *tag == id => {
+                    return Err(format!("the mail server answered: {}", outcome.information.as_deref().unwrap_or("no").trim()));
+                }
+                other => answer(other),
+            }
+        }
+    }
+
+    /// The folder holding all mail where the server names one (Gmail does), else the inbox.
+    async fn folder(&mut self) -> Result<String, String> {
+        let mut all = None;
+        self.ask("LIST \"\" \"*\"", |answer| {
+            if let Response::MailboxData(MailboxDatum::List(folder)) = answer {
+                if all.is_none() && folder.name_attributes.contains(&NameAttribute::All) {
+                    all = Some(folder.name.to_string());
+                }
+            }
+        })
+        .await?;
+        Ok(all.unwrap_or_else(|| "INBOX".into()))
+    }
+
+    /// Opens a folder for reading only, and says how its messages are numbered.
+    async fn examine(&mut self, folder: &str) -> Result<u32, String> {
+        if folder.contains(char::is_control) {
+            return Err("the mail server gave a folder a name that cannot be used".into());
+        }
+        let mut validity = 0;
+        self.ask(&format!("EXAMINE \"{}\"", folder.replace('\\', "\\\\").replace('"', "\\\"")), |answer| {
+            if let Response::Data { outcome, .. } = answer {
+                if let Some(ResponseCode::UidValidity(number)) = outcome.code {
+                    validity = number;
+                }
+            }
+        })
+        .await?;
+        Ok(validity)
+    }
+
+    async fn gmail(&mut self) -> Result<bool, String> {
+        let mut gmail = false;
+        self.ask("CAPABILITY", |answer| {
+            if let Response::Capabilities(all) = answer {
+                gmail |= all.iter().any(|c| matches!(c, Capability::Atom(name) if name.eq_ignore_ascii_case("X-GM-EXT-1")));
+            }
+        })
+        .await?;
+        Ok(gmail)
+    }
+
+    async fn search(&mut self, query: &str) -> Result<Vec<u32>, String> {
+        let mut uids = Vec::new();
+        self.ask(&format!("UID SEARCH {query}"), |answer| {
+            if let Response::MailboxData(MailboxDatum::Search(found)) = answer {
+                uids.extend(found);
+            }
+        })
+        .await?;
+        uids.sort_unstable();
+        uids.dedup();
+        Ok(uids)
+    }
+
+    async fn sizes(&mut self, uids: &[u32]) -> Result<Vec<(u32, u32)>, String> {
+        let mut sizes = Vec::new();
+        self.ask(&format!("UID FETCH {} (UID RFC822.SIZE)", set(uids)), |answer| {
+            if let Response::Fetch(_, about) = answer {
+                let size = about.iter().find_map(|a| if let AttributeValue::Rfc822Size(size) = a { Some(*size) } else { None });
+                sizes.extend(uid_in(about).zip(size));
+            }
+        })
+        .await?;
+        Ok(sizes)
+    }
+
+    async fn bodies(&mut self, uids: &[u32]) -> Result<Vec<RawMail>, String> {
+        let mut messages = Vec::new();
+        // PEEK: fetching must not mark anything as read.
+        self.ask(&format!("UID FETCH {} (UID BODY.PEEK[])", set(uids)), |answer| {
+            if let Response::Fetch(_, about) = answer {
+                let bytes = about.iter().find_map(|a| if let AttributeValue::BodySection { section: None, data: Some(bytes), .. } = a { Some(bytes.to_vec()) } else { None });
+                messages.extend(uid_in(about).zip(bytes).map(|(uid, bytes)| RawMail { uid, bytes }));
+            }
+        })
+        .await?;
+        Ok(messages)
+    }
+}
+
+fn uid_in(about: &[AttributeValue]) -> Option<u32> {
+    about.iter().find_map(|a| if let AttributeValue::Uid(uid) = a { Some(*uid) } else { None })
 }
 
 fn set(uids: &[u32]) -> String {
     uids.iter().map(u32::to_string).collect::<Vec<_>>().join(",")
-}
-
-impl<T: Read + Write> Mail for imap::Session<T> {
-    /// The folder holding all mail where the server names one (Gmail does), else the inbox.
-    fn folder(&mut self) -> Result<String, String> {
-        let names = self.list(Some(""), Some("*")).map_err(said)?;
-        let all = names.iter().find(|n| n.attributes().iter().any(|a| matches!(a, imap::types::NameAttribute::Custom(c) if c.eq_ignore_ascii_case("\\All"))));
-        Ok(all.map_or_else(|| "INBOX".to_string(), |n| n.name().to_string()))
-    }
-
-    fn examine(&mut self, folder: &str) -> Result<u32, String> {
-        let mailbox = imap::Session::examine(self, folder).map_err(said)?;
-        Ok(mailbox.uid_validity.unwrap_or(0))
-    }
-
-    fn gmail(&mut self) -> bool {
-        self.capabilities().map(|c| c.has_str("X-GM-EXT-1")).unwrap_or(false)
-    }
-
-    fn search(&mut self, query: &str) -> Result<Vec<u32>, String> {
-        let mut uids: Vec<u32> = self.uid_search(query).map_err(said)?.into_iter().collect();
-        uids.sort_unstable();
-        Ok(uids)
-    }
-
-    fn sizes(&mut self, uids: &[u32]) -> Result<Vec<(u32, u32)>, String> {
-        let fetched = self.uid_fetch(set(uids), "(UID RFC822.SIZE)").map_err(said)?;
-        Ok(fetched.iter().filter_map(|f| Some((f.uid?, f.size?))).collect())
-    }
-
-    fn bodies(&mut self, uids: &[u32]) -> Result<Vec<RawMail>, String> {
-        // PEEK: fetching must not mark anything as read.
-        let fetched = self.uid_fetch(set(uids), "(UID BODY.PEEK[])").map_err(said)?;
-        Ok(fetched.iter().filter_map(|f| Some(RawMail { uid: f.uid?, bytes: f.body()?.to_vec() })).collect())
-    }
-}
-
-fn session<T: Read + Write, R>(mut client: imap::Client<T>, access: &MailAccess, work: impl FnOnce(&mut dyn Mail) -> Result<R, String>) -> Result<R, String> {
-    client.read_greeting().map_err(said)?;
-    let mut session = client.login(&access.address, &access.password).map_err(|(e, _)| match e {
-        imap::Error::No(_) | imap::Error::Bad(_) => {
-            "the mail server did not accept this address and password. For Google, use an app password, not your account password, and check that IMAP is allowed for the account".to_string()
-        }
-        other => said(other),
-    })?;
-    let result = work(&mut session);
-    let _ = session.logout();
-    result
 }
 
 /// What to search for. Gmail's own search also sees inside attachments' names and message text.
@@ -193,28 +300,28 @@ fn query(gmail: bool, since: NaiveDate, from_uid: u32) -> String {
 
 impl MailReader for Imap {
     fn check(&self, access: &MailAccess) -> Result<String, String> {
-        self.with_session(access, |mail| {
-            let folder = mail.folder()?;
-            mail.examine(&folder)?;
+        self.with_session(access, async |mail| {
+            let folder = mail.folder().await?;
+            mail.examine(&folder).await?;
             Ok(folder)
         })
     }
 
     fn read(&self, access: &MailAccess, since: NaiveDate, after: Option<(u32, u32)>, limit: usize) -> Result<MailBatch, String> {
-        self.with_session(access, |mail| {
-            let folder = mail.folder()?;
-            let validity = mail.examine(&folder)?;
+        self.with_session(access, async |mail| {
+            let folder = mail.folder().await?;
+            let validity = mail.examine(&folder).await?;
             let from_uid = after.filter(|(v, _)| *v == validity).map_or(1, |(_, uid)| uid + 1);
-            let gmail = mail.gmail();
+            let gmail = mail.gmail().await?;
             // "n:*" always includes the newest message, even one before n.
-            let found: Vec<u32> = mail.search(&query(gmail, since, from_uid))?.into_iter().filter(|uid| *uid >= from_uid).collect();
+            let found: Vec<u32> = mail.search(&query(gmail, since, from_uid)).await?.into_iter().filter(|uid| *uid >= from_uid).collect();
             let more = found.len() > limit;
             let wanted = &found[..found.len().min(limit)];
             let mut messages = Vec::new();
             for chunk in wanted.chunks(FETCH_AT_ONCE) {
-                let small: Vec<u32> = mail.sizes(chunk)?.into_iter().filter(|(_, size)| *size <= MAX_MESSAGE_BYTES).map(|(uid, _)| uid).collect();
+                let small: Vec<u32> = mail.sizes(chunk).await?.into_iter().filter(|(_, size)| *size <= MAX_MESSAGE_BYTES).map(|(uid, _)| uid).collect();
                 if !small.is_empty() {
-                    messages.extend(mail.bodies(&small)?);
+                    messages.extend(mail.bodies(&small).await?);
                 }
             }
             messages.sort_by_key(|m| m.uid);

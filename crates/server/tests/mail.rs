@@ -5,7 +5,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::net::{SocketAddr, TcpListener};
 use std::sync::{Arc, Mutex};
 
-use skutrix_books_server::mail::Imap;
+use skutrix_books_server::mail::{Imap, MailAccess, MailReader};
 use skutrix_books_server::secrets::{MemorySecrets, SecretStore};
 use skutrix_books_server::{start, Config};
 use reqwest::{Client, StatusCode};
@@ -26,8 +26,11 @@ fn newsletter() -> Vec<u8> {
 
 type Mail = Arc<Mutex<Vec<(u32, Vec<u8>)>>>;
 
+/// How the server answers the commands that contain the first text, instead of doing them. TAG stands for the command's tag.
+type Trouble = Arc<Mutex<Option<(&'static str, &'static str)>>>;
+
 /// Serves `mail` (by UID) to anyone who signs in with the password, and keeps every command it was sent.
-fn mail_server(mail: Mail, commands: Arc<Mutex<Vec<String>>>) -> u16 {
+fn mail_server(mail: Mail, commands: Arc<Mutex<Vec<String>>>, trouble: Trouble) -> u16 {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     std::thread::spawn(move || {
@@ -42,6 +45,13 @@ fn mail_server(mail: Mail, commands: Arc<Mutex<Vec<String>>>) -> u16 {
                 let verb = command.to_uppercase();
                 let all = mail.lock().unwrap().clone();
                 let mut reply: Vec<u8> = Vec::new();
+                if let Some((_, answer)) = trouble.lock().unwrap().filter(|(to, _)| verb.contains(to)) {
+                    stream.write_all(answer.replace("TAG", tag).as_bytes()).unwrap();
+                    if answer.contains("TAG") {
+                        continue;
+                    }
+                    break;
+                }
                 if verb.starts_with("LOGIN") {
                     if !command.contains("\"abcdefghijklmnop\"") {
                         stream.write_all(format!("{tag} NO [AUTHENTICATIONFAILED] Invalid credentials\r\n").as_bytes()).unwrap();
@@ -84,7 +94,7 @@ fn mail_server(mail: Mail, commands: Arc<Mutex<Vec<String>>>) -> u16 {
 async fn a_mailbox_is_read_for_documents_without_changing_it() {
     let mail = Arc::new(Mutex::new(vec![(3, receipt(1, "99.00")), (4, newsletter())]));
     let commands = Arc::new(Mutex::new(Vec::new()));
-    let port = mail_server(mail.clone(), commands.clone());
+    let port = mail_server(mail.clone(), commands.clone(), Trouble::default());
 
     let dir = tempfile::tempdir().unwrap();
     let secrets = Arc::new(MemorySecrets::default());
@@ -214,4 +224,64 @@ async fn a_mailbox_is_read_for_documents_without_changing_it() {
     let (_, documents) = api(ui.clone(), "GET", format!("{base}/documents"), None).await;
     assert_eq!(documents.as_array().map(Vec::len), Some(2));
     running.stop().await;
+}
+
+fn reads(port: u16) -> Result<Vec<u32>, String> {
+    let access = MailAccess { host: "127.0.0.1".into(), port, address: "owner@acme.example".into(), password: "abcdefghijklmnop".into() };
+    let since = chrono::NaiveDate::from_ymd_opt(2025, 9, 1).unwrap();
+    Imap::plain_for_tests().read(&access, since, None, 100).map(|batch| batch.messages.iter().map(|m| m.uid).collect())
+}
+
+/// Otherwise the messages would count as read, and the invoices in them would be missed without a word.
+#[test]
+fn mail_the_server_does_not_hand_over_is_an_error_and_never_an_empty_mailbox() {
+    let trouble = Trouble::default();
+    let port = mail_server(Arc::new(Mutex::new(vec![(3, receipt(1, "99.00")), (4, newsletter())])), Arc::default(), trouble.clone());
+    assert_eq!(reads(port).unwrap(), [3, 4]);
+
+    for command in ["LIST", "EXAMINE", "CAPABILITY", "UID SEARCH", "RFC822.SIZE", "BODY.PEEK"] {
+        *trouble.lock().unwrap() = Some((command, "TAG NO Try again later\r\n"));
+        assert_eq!(reads(port).unwrap_err(), "the mail server answered: Try again later", "{command}");
+        *trouble.lock().unwrap() = Some((command, ""));
+        assert_eq!(reads(port).unwrap_err(), "the mail server ended the connection", "{command}");
+    }
+    // Some of the messages, and then a refusal or silence.
+    *trouble.lock().unwrap() = Some(("BODY.PEEK", "* 1 FETCH (UID 3 BODY[] {2}\r\nhi)\r\nTAG NO Too busy\r\n"));
+    assert_eq!(reads(port).unwrap_err(), "the mail server answered: Too busy");
+    *trouble.lock().unwrap() = Some(("BODY.PEEK", "* 1 FETCH (UID 3 BODY[] {200}\r\nhi"));
+    assert!(reads(port).unwrap_err().starts_with("the connection to the mail server broke"));
+
+    *trouble.lock().unwrap() = None;
+    assert_eq!(reads(port).unwrap(), [3, 4]);
+}
+
+#[derive(Clone, Default)]
+struct Log(Arc<Mutex<Vec<u8>>>);
+
+impl Write for Log {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().write(bytes)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn neither_the_password_nor_the_mail_reaches_an_error_or_the_log() {
+    let log = Log::default();
+    let writer = log.clone();
+    tracing_subscriber::fmt().with_env_filter(skutrix_books_server::log_filter(Some("trace".into()))).with_writer(move || writer.clone()).init();
+
+    let trouble = Trouble::default();
+    let port = mail_server(Arc::new(Mutex::new(vec![(3, receipt(1, "99.00"))])), Arc::default(), trouble.clone());
+    assert_eq!(reads(port).unwrap(), [3]);
+    *trouble.lock().unwrap() = Some(("BODY.PEEK", "* 1 FETCH (UID 3 BODY[] Developer Program\r\nTAG OK done\r\n"));
+    assert_eq!(reads(port).unwrap_err(), "the mail server sent an answer that could not be read");
+
+    tracing::trace!("the log is on");
+    let written = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+    assert!(written.contains("the log is on"));
+    assert!(!written.contains("abcdefghijklmnop") && !written.contains("Developer Program"), "{written}");
 }

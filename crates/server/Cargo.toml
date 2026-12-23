@@ -30,7 +30,7 @@ base64 = "0.23.1"
 hex = "0.4.3"
 rand = "0.10.5"
 sha2 = "0.11.3"
-imap = "2"
+async-imap = { version = "0.12.0", default-features = false, features = ["runtime-tokio"] }
 native-tls = "0.2.18"
 mail-parser = "1.0.6"
 csv = "1.4.0"
