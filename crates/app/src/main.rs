@@ -234,7 +234,8 @@ fn main() {
                 .on_new_window(|url, _| {
                     // A link to a site opens in the owner's own browser; nothing else opens a window.
                     if matches!(url.scheme(), "https" | "http") {
-                        let _ = open_outside(std::ffi::OsStr::new(url.as_str()));
+                        // Explorer takes what follows a comma as an option of its own.
+                        let _ = open_outside(std::ffi::OsStr::new(&url.as_str().replace(',', "%2C")));
                     }
                     tauri::webview::NewWindowResponse::Deny
                 })

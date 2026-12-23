@@ -2,7 +2,7 @@
 useDefault = true
 
 [[allowlists]]
-description = "Invented keys used by the tests, and the text of a key file's first and last lines"
+description = "Invented keys the tests used in the first commit, and the text of a key file's first and last lines"
 regexes = [
     '''[rsp]k_(live|test)_51(AbCd|ZyXw)[A-Za-z]*''',
     '''rk_test_rotatedAwayFromTheOldOne''',

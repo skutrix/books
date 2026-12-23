@@ -53,8 +53,8 @@ function Todo({ icon: Icon, quiet, children, open }: { icon: LucideIcon; quiet?:
 
 export function Home({ company }: { company: Company }) {
   const base = `/companies/${company.id}`
-  const from = `${new Date().getFullYear()}-01-01`
   const to = today()
+  const from = `${to.slice(0, 4)}-01-01`
   const balances = useQuery({ queryKey: ['trial-balance', company.id], queryFn: () => api<TrialBalanceRow[]>(`${base}/trial-balance`) })
   const banks = useQuery({ queryKey: ['bank-accounts', company.id], queryFn: () => api<BankAccount[]>(`${base}/bank-accounts`) })
   const platforms = useQuery({ queryKey: ['platforms', company.id], queryFn: () => api<Platforms>(`${base}/platforms`) })
