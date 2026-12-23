@@ -1,0 +1,29 @@
+name: Something does not work
+description: The app did something wrong, or nothing at all
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: '**Remove real names, amounts, account and invoice numbers first.** Issues are public. For a security problem, use Security, "Report a vulnerability" instead.'
+  - type: textarea
+    id: what
+    attributes: { label: What happened, description: And what you expected instead. }
+    validations: { required: true }
+  - type: textarea
+    id: steps
+    attributes: { label: How to repeat it, placeholder: "1. Open Transactions\n2. ..." }
+    validations: { required: true }
+  - type: input
+    id: version
+    attributes: { label: Version, description: The release you installed, or the commit you built. }
+    validations: { required: true }
+  - type: dropdown
+    id: system
+    attributes: { label: Computer, options: [Windows, macOS, Linux] }
+    validations: { required: true }
+  - type: dropdown
+    id: assistant
+    attributes: { label: Assistant involved, options: [None, Claude Code, Codex, Claude desktop app, Another] }
+  - type: textarea
+    id: more
+    attributes: { label: Error text or screenshots }

@@ -1,0 +1,15 @@
+target/
+node_modules/
+dist/
+data/
+*.db
+*.db-wal
+*.db-shm
+.env
+crates/app/gen/
+
+# Written by `pnpm notices`
+crates/app/LICENSES.zip
+
+# Written by `dotnet restore` of the signing tools
+.github/signing/obj/

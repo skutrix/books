@@ -1,0 +1,11 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "skutrix-books-server",
+      "runtimeExecutable": "cargo",
+      "runtimeArgs": ["run", "-p", "skutrix-books-server", "--", "--data-dir", "data", "serve", "--web-dir", "web/dist", "--show-ui-token"],
+      "port": 47615
+    }
+  ]
+}

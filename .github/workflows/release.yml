@@ -1,0 +1,336 @@
+name: Release
+
+# Pushing a tag builds installers into a draft release. Nobody sees it until the maintainer presses Publish.
+#   v0.2.0         a stable release
+#   v0.2.0-beta.1  a beta: marked as a pre-release, never offered as "latest"
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  draft:
+    name: Create the draft
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      release: ${{ steps.create.outputs.release }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check that the tag is the version in Cargo.toml
+        run: |
+          version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "skutrix-books-app").version')
+          test "v$version" = "$GITHUB_REF_NAME" || { echo "::error::The tag is $GITHUB_REF_NAME but Cargo.toml says $version"; exit 1; }
+      - id: create
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          case "$GITHUB_REF_NAME" in *-*) beta=true ;; *) beta=false ;; esac
+          id=$(gh api "repos/$GITHUB_REPOSITORY/releases" -f tag_name="$GITHUB_REF_NAME" -f name="Skutrix Books $GITHUB_REF_NAME" \
+            -F body=@.github/release-notes.md -F draft=true -F prerelease="$beta" --jq .id)
+          echo "release=$id" >> "$GITHUB_OUTPUT"
+
+  linux:
+    name: Linux
+    needs: draft
+    # The oldest supported Ubuntu, so that the result also starts on newer systems.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    permissions:
+      contents: write
+    outputs:
+      sha256: ${{ steps.hash.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libdbus-1-dev libssl-dev patchelf xdg-utils
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 10
+      # No build caches here: a released program is built from its own commit and nothing else.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+      - run: pnpm install --frozen-lockfile
+      - uses: tauri-apps/tauri-action@2bdb93444bec41549fade7826d20ae1631b599eb # action-v1.0.1
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        with:
+          tauriScript: pnpm tauri
+          releaseId: ${{ needs.draft.outputs.release }}
+          args: --bundles deb,appimage
+      - id: hash
+        run: echo "sha256=$(sha256sum target/release/bundle/appimage/*.AppImage | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
+  # Windows and macOS take two jobs each, so that nothing the build downloads and runs is near the right to sign.
+  windows-build:
+    name: Windows (build)
+    needs: draft
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 10
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm tauri build --no-bundle -- --locked
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-app
+          path: |
+            target/release/skutrix-books-app.exe
+            crates/app/LICENSES.zip
+          if-no-files-found: error
+          retention-days: 3
+
+  windows-sign:
+    name: Windows (sign)
+    needs: [draft, windows-build]
+    runs-on: windows-latest
+    timeout-minutes: 30
+    # Azure accepts a sign-in from this environment of this repository only, and the environment takes only v* tags.
+    environment: release
+    permissions:
+      contents: write
+      id-token: write
+    outputs:
+      sha256: ${{ steps.add.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 10
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 10.0.x
+      # Only the bundler is needed from here, and no package may run a script of its own.
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - run: dotnet restore .github/signing/SigningTools.csproj
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-app
+          path: .
+      - uses: azure/login@514eba5804f0f7e4d1ff10eb33856fe14bc5f3f2 # v2.3.2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          allow-no-subscriptions: true
+      # NSIS only: it installs without administrator rights, and an MSI cannot carry a version like 0.2.0-beta.1.
+      - name: Bundle and sign
+        shell: pwsh
+        env:
+          ARTIFACT_SIGNING_ENDPOINT: ${{ secrets.ARTIFACT_SIGNING_ENDPOINT }}
+          ARTIFACT_SIGNING_ACCOUNT: ${{ secrets.ARTIFACT_SIGNING_ACCOUNT }}
+          ARTIFACT_SIGNING_PROFILE: ${{ secrets.ARTIFACT_SIGNING_PROFILE }}
+        run: |
+          $sign = @{ cmd = 'pwsh'; args = @('-NoProfile', '-File', "$PWD/.github/signing/sign.ps1", '%1') }
+          @{ bundle = @{ windows = @{ signCommand = $sign } } } | ConvertTo-Json -Depth 6 | Set-Content "$env:RUNNER_TEMP/sign.json"
+          pnpm tauri bundle --bundles nsis --config "$env:RUNNER_TEMP/sign.json"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Check the signatures
+        shell: pwsh
+        run: |
+          # The bundler signs the app, packs it, then puts the unsigned file back. So look at what is inside the installer.
+          $installer = @(Get-Item target/release/bundle/nsis/*-setup.exe)
+          if ($installer.Count -ne 1) { throw "expected one installer, found $($installer.Count)" }
+          7z x -y "-o$env:RUNNER_TEMP/installed" $installer[0].FullName | Out-Null
+          if ($LASTEXITCODE) { throw '7-Zip could not open the installer' }
+          if (-not (Get-Item "$env:RUNNER_TEMP/installed/LICENSES.zip").Length) { throw 'the licences are not in the installer' }
+          $files = $installer + @(Get-Item "$env:RUNNER_TEMP/installed/skutrix-books-app.exe", "$env:RUNNER_TEMP/installed/uninstall.exe")
+          foreach ($file in $files) {
+            $s = Get-AuthenticodeSignature $file
+            "$($file.Name): $($s.Status), $($s.SignerCertificate.Subject), timestamp: $($null -ne $s.TimeStamperCertificate)"
+            if ($s.Status -ne 'Valid' -or $s.SignerCertificate.Subject -notmatch '^CN=Skutrix Inc,' -or -not $s.TimeStamperCertificate) { throw "$($file.Name) is not signed as it should be" }
+          }
+      - name: Add the installer to the draft release
+        id: add
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $installer = Get-Item target/release/bundle/nsis/*-setup.exe
+          gh release upload $env:GITHUB_REF_NAME $installer.FullName --repo $env:GITHUB_REPOSITORY
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          "sha256=$((Get-FileHash $installer).Hash.ToLower())" >> $env:GITHUB_OUTPUT
+
+  macos-build:
+    name: macOS (build)
+    needs: draft
+    # Intel, because GitHub often has no Apple silicon machine free. The app is built for both either way.
+    runs-on: macos-15-intel
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 10
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - run: pnpm install --frozen-lockfile
+      # One download for both Intel and Apple silicon.
+      - run: pnpm tauri build --no-bundle --target universal-apple-darwin -- --locked
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos-app
+          path: |
+            target/universal-apple-darwin/release/skutrix-books-app
+            crates/app/LICENSES.zip
+          if-no-files-found: error
+          retention-days: 3
+
+  macos-sign:
+    name: macOS (sign)
+    needs: [draft, macos-build]
+    runs-on: macos-15-intel
+    timeout-minutes: 60
+    environment: release
+    permissions:
+      contents: write
+    outputs:
+      sha256: ${{ steps.add.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 10
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: macos-app
+          path: .
+      - name: Bundle, sign and notarize
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_PRIVATE_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY }}
+        run: |
+          # Without them the bundler would make an unsigned app and say nothing.
+          for name in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_API_ISSUER APPLE_API_KEY APPLE_API_PRIVATE_KEY; do
+            test -n "${!name}" || { echo "::error::$name is not set. See docs/maintainers/releasing.md."; exit 1; }
+          done
+          export APPLE_API_KEY_PATH="$RUNNER_TEMP/AuthKey_$APPLE_API_KEY.p8"
+          (umask 077; printf '%s\n' "$APPLE_API_PRIVATE_KEY" > "$APPLE_API_KEY_PATH")
+          unset APPLE_API_PRIVATE_KEY
+          chmod +x target/universal-apple-darwin/release/skutrix-books-app
+          pnpm tauri bundle --target universal-apple-darwin --bundles dmg
+          rm "$APPLE_API_KEY_PATH"
+      - name: Check the signature and Apple's ticket
+        env:
+          IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+        run: |
+          hdiutil attach -nobrowse -readonly -mountpoint "$RUNNER_TEMP/dmg" target/universal-apple-darwin/release/bundle/dmg/*.dmg
+          app="$RUNNER_TEMP/dmg/Skutrix Books.app"
+          test -s "$app/Contents/Resources/LICENSES.zip"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          codesign -dvv "$app" 2>&1 | grep -F "Authority=$IDENTITY"
+          xcrun stapler validate "$app"
+          spctl --assess --type execute --verbose=2 "$app"
+          lipo -archs "$app/Contents/MacOS/skutrix-books-app"
+          # Updates take the app itself, not the disk image. This is the one that was checked above.
+          version="${GITHUB_REF_NAME#v}"
+          COPYFILE_DISABLE=1 tar -C "$RUNNER_TEMP/dmg" -czf "$RUNNER_TEMP/Skutrix.Books_${version}_universal.app.tar.gz" "Skutrix Books.app"
+          hdiutil detach "$RUNNER_TEMP/dmg"
+          mkdir "$RUNNER_TEMP/unpacked"
+          tar -C "$RUNNER_TEMP/unpacked" -xzf "$RUNNER_TEMP"/*.app.tar.gz
+          codesign --verify --deep --strict "$RUNNER_TEMP/unpacked/Skutrix Books.app"
+          xcrun stapler validate "$RUNNER_TEMP/unpacked/Skutrix Books.app"
+      - name: Add the disk image and the update to the draft release
+        id: add
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release upload "$GITHUB_REF_NAME" target/universal-apple-darwin/release/bundle/dmg/*.dmg "$RUNNER_TEMP"/*.app.tar.gz --repo "$GITHUB_REPOSITORY"
+          echo "sha256=$(shasum -a 256 "$RUNNER_TEMP"/*.app.tar.gz | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
+  # Last, so that the key for updates is near nothing but finished files. The installed app takes an update only with this signature.
+  updates:
+    name: Updates (sign)
+    needs: [linux, windows-sign, macos-sign]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 10
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - name: Fetch the downloads, and check that they are the ones made above
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WINDOWS: ${{ needs.windows-sign.outputs.sha256 }}
+          MACOS: ${{ needs.macos-sign.outputs.sha256 }}
+          LINUX: ${{ needs.linux.outputs.sha256 }}
+        run: |
+          mkdir "$RUNNER_TEMP/downloads" && cd "$RUNNER_TEMP/downloads"
+          gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --pattern '*-setup.exe' --pattern '*.app.tar.gz' --pattern '*.AppImage'
+          same() { test -n "$1" && test "$(sha256sum "$2" | cut -d' ' -f1)" = "$1" || { echo "::error::$2 is not the file that was made above"; exit 1; }; }
+          same "$WINDOWS" ./*-setup.exe
+          same "$MACOS" ./*.app.tar.gz
+          same "$LINUX" ./*.AppImage
+      - name: Sign them and write the list the app reads
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: node .github/signing/feed.mjs "$RUNNER_TEMP/downloads" "$GITHUB_REF_NAME" "$GITHUB_REPOSITORY"
+      - name: Add the list to the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$GITHUB_REF_NAME" "$RUNNER_TEMP/downloads/latest.json" --repo "$GITHUB_REPOSITORY"

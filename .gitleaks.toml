@@ -1,0 +1,13 @@
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Invented keys used by the tests, and the text of a key file's first and last lines"
+regexes = [
+    '''[rsp]k_(live|test)_51(AbCd|ZyXw)[A-Za-z]*''',
+    '''rk_test_rotatedAwayFromTheOldOne''',
+]
+
+[[allowlists]]
+description = "Reads a key file, holds none"
+paths = ['''crates/server/src/connectors/jwt\.rs''']

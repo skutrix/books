@@ -1,0 +1,24 @@
+name: My bank, platform or vendor is not supported
+description: A file is not read, or a service cannot be connected
+labels: [source]
+body:
+  - type: markdown
+    attributes:
+      value: '**Never attach a real statement or export.** Not a blacked-out PDF either: the text is often still underneath. For a PDF, open it in Skutrix Books under Documents, choose Text, copy a few lines and replace every name, date, amount and number with an invented one.'
+  - type: input
+    id: who
+    attributes: { label: Bank, platform or vendor, description: With the country and the kind of account. }
+    validations: { required: true }
+  - type: dropdown
+    id: kind
+    attributes: { label: What it is, options: [Bank export (CSV), Bank statement (PDF), Payment platform, Vendor invoices, API connection] }
+    validations: { required: true }
+  - type: textarea
+    id: sample
+    attributes: { label: A few invented lines in the same layout, render: text, description: "Headers exactly as they are, two or three made-up lines, and how dates and negative amounts are written." }
+    validations: { required: true }
+  - type: checkboxes
+    id: clean
+    attributes:
+      label: Checked
+      options: [{ label: Nothing above is real financial data, required: true }]

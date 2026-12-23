@@ -1,0 +1,118 @@
+@import 'tailwindcss';
+
+@theme {
+  --font-sans: 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif;
+  --color-ink: #17211d;
+  --color-muted: #5a6761;
+  --color-line: #e3e9e5;
+  --color-surface: #ffffff;
+  --color-paper: #f5f8f6;
+  --color-accent: #1f6b4f;
+  --color-accent-soft: #e6f2ec;
+  --color-warn: #8f5400;
+  --color-warn-soft: #fbf1dd;
+  --color-bad: #a3301f;
+  --color-bad-soft: #fbe9e6;
+  /* The width at which a side panel fits beside the page instead of over it. */
+  --breakpoint-split: 72rem;
+}
+
+/* The sidebar shows names while there is room for them. The chat takes some of it. */
+@custom-variant wide {
+  @media (width >= 64rem) {
+    html:not([data-chat]) & {
+      @slot;
+    }
+  }
+  @media (width >= 92rem) {
+    & {
+      @slot;
+    }
+  }
+}
+@custom-variant tight {
+  @media (width < 64rem) {
+    & {
+      @slot;
+    }
+  }
+  @media (width < 92rem) {
+    html[data-chat] & {
+      @slot;
+    }
+  }
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  background: var(--color-surface);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  line-height: 1.5;
+  color-scheme: light;
+  accent-color: var(--color-accent);
+  scrollbar-color: #c3cec8 transparent;
+}
+
+::selection {
+  background: #cbe5d8;
+}
+
+:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 1px;
+}
+
+button:not(:disabled),
+summary,
+[data-row] {
+  cursor: pointer;
+}
+
+summary {
+  list-style: none;
+}
+summary::-webkit-details-marker {
+  display: none;
+}
+
+.num {
+  font-variant-numeric: tabular-nums;
+}
+
+select.field {
+  appearance: none;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' fill='none' stroke='%235a6761' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m4.5 6.5 3.5 3.5 3.5-3.5'/%3E%3C/svg%3E");
+  background-position: right 0.4rem center;
+  background-repeat: no-repeat;
+  padding-right: 1.75rem;
+  text-overflow: ellipsis;
+}
+
+@keyframes panel-in {
+  from {
+    transform: translateX(12px);
+    opacity: 0.4;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  ::before,
+  ::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* The terminal shows by its own cursor that it has the focus. */
+.xterm :focus-visible,
+.xterm:focus-visible {
+  outline: none;
+}

@@ -1,0 +1,217 @@
+//! A mailbox connected and checked over real IMAP, against a small mail server
+//! on this computer that answers the commands the reader sends and records them.
+
+use std::io::{BufRead, BufReader, Write};
+use std::net::{SocketAddr, TcpListener};
+use std::sync::{Arc, Mutex};
+
+use skutrix_books_server::mail::Imap;
+use skutrix_books_server::secrets::{MemorySecrets, SecretStore};
+use skutrix_books_server::{start, Config};
+use reqwest::{Client, StatusCode};
+use serde_json::{json, Value};
+
+const PASSWORD: &str = "abcd efgh ijkl mnop";
+
+fn receipt(id: u32, total: &str) -> Vec<u8> {
+    format!(
+        "From: Apple <no_reply@email.apple.example>\r\nTo: owner@acme.example\r\nSubject: Your receipt from Apple\r\nDate: Tue, 04 Nov 2025 10:00:00 +0000\r\nMessage-ID: <r{id}@apple.example>\r\n\r\nReceipt\r\nOrder ID: MX{id}\r\nBilled to: Acme Inc\r\nApple Developer Program membership ${total}\r\nTotal ${total}\r\nPaid with card ending 0000\r\n"
+    )
+    .into_bytes()
+}
+
+fn newsletter() -> Vec<u8> {
+    b"From: News <news@shop.example>\r\nSubject: Your order of ideas\r\nDate: Wed, 05 Nov 2025 10:00:00 +0000\r\nMessage-ID: <n1@shop.example>\r\n\r\nHello! Come and see what is new this season.\r\n".to_vec()
+}
+
+type Mail = Arc<Mutex<Vec<(u32, Vec<u8>)>>>;
+
+/// Serves `mail` (by UID) to anyone who signs in with the password, and keeps every command it was sent.
+fn mail_server(mail: Mail, commands: Arc<Mutex<Vec<String>>>) -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { break };
+            let mut lines = BufReader::new(stream.try_clone().unwrap());
+            stream.write_all(b"* OK ready\r\n").unwrap();
+            let mut line = String::new();
+            while { line.clear(); lines.read_line(&mut line).unwrap_or(0) > 0 } {
+                let (tag, command) = line.trim_end().split_once(' ').unwrap();
+                commands.lock().unwrap().push(command.to_string());
+                let verb = command.to_uppercase();
+                let all = mail.lock().unwrap().clone();
+                let mut reply: Vec<u8> = Vec::new();
+                if verb.starts_with("LOGIN") {
+                    if !command.contains("\"abcdefghijklmnop\"") {
+                        stream.write_all(format!("{tag} NO [AUTHENTICATIONFAILED] Invalid credentials\r\n").as_bytes()).unwrap();
+                        continue;
+                    }
+                } else if verb.starts_with("LIST") {
+                    reply.extend(b"* LIST (\\HasNoChildren) \"/\" \"INBOX\"\r\n* LIST (\\All \\HasNoChildren) \"/\" \"Everything\"\r\n");
+                } else if verb.starts_with("EXAMINE") {
+                    reply.extend(format!("* {} EXISTS\r\n* OK [UIDVALIDITY 7] ok\r\n", all.len()).as_bytes());
+                } else if verb.starts_with("CAPABILITY") {
+                    reply.extend(b"* CAPABILITY IMAP4rev1\r\n");
+                } else if verb.starts_with("UID SEARCH") {
+                    let from: u32 = verb.split_whitespace().nth(3).and_then(|range| range.split(':').next()?.parse().ok()).unwrap();
+                    let found: Vec<String> = all.iter().filter(|(uid, _)| *uid >= from).map(|(uid, _)| uid.to_string()).collect();
+                    reply.extend(format!("* SEARCH {}\r\n", found.join(" ")).as_bytes());
+                } else if verb.starts_with("UID FETCH") {
+                    let wanted: Vec<u32> = verb.split_whitespace().nth(2).unwrap().split(',').map(|uid| uid.parse().unwrap()).collect();
+                    for (n, (uid, bytes)) in all.iter().enumerate().filter(|(_, (uid, _))| wanted.contains(uid)) {
+                        if verb.contains("RFC822.SIZE") {
+                            reply.extend(format!("* {} FETCH (UID {uid} RFC822.SIZE {})\r\n", n + 1, bytes.len()).as_bytes());
+                        } else {
+                            reply.extend(format!("* {} FETCH (UID {uid} BODY[] {{{}}}\r\n", n + 1, bytes.len()).as_bytes());
+                            reply.extend(bytes);
+                            reply.extend(b")\r\n");
+                        }
+                    }
+                }
+                reply.extend(format!("{tag} OK done\r\n").as_bytes());
+                stream.write_all(&reply).unwrap();
+                if verb.starts_with("LOGOUT") {
+                    break;
+                }
+            }
+        }
+    });
+    port
+}
+
+#[tokio::test]
+async fn a_mailbox_is_read_for_documents_without_changing_it() {
+    let mail = Arc::new(Mutex::new(vec![(3, receipt(1, "99.00")), (4, newsletter())]));
+    let commands = Arc::new(Mutex::new(Vec::new()));
+    let port = mail_server(mail.clone(), commands.clone());
+
+    let dir = tempfile::tempdir().unwrap();
+    let secrets = Arc::new(MemorySecrets::default());
+    let config = Config {
+        data_dir: dir.path().to_path_buf(),
+        addr: SocketAddr::from(([127, 0, 0, 1], 0)),
+        web_dir: None,
+        run_harness: false,
+        secrets: Some(secrets.clone()),
+        connectors: None,
+        vendor_feeds: None,
+        mail: Some(Arc::new(Imap::plain_for_tests())),
+        clis: None,
+        shell: None,
+        releases: None,
+    };
+    let running = start(config).await.unwrap();
+    let client = Client::new();
+    let api = |token: String, method: &'static str, path: String, body: Option<Value>| {
+        let request = client.request(method.parse().unwrap(), format!("http://{}/api{path}", running.addr)).bearer_auth(token);
+        async move {
+            let response = match body {
+                Some(body) => request.json(&body),
+                None => request,
+            }
+            .send()
+            .await
+            .unwrap();
+            (response.status(), response.json::<Value>().await.unwrap_or(Value::Null))
+        }
+    };
+    let ui = running.ui_token.clone();
+    let (_, company) = api(ui.clone(), "POST", "/companies".into(), Some(json!({ "name": "Acme Inc", "entity_type": "c_corp", "tax_basis": "cash" }))).await;
+    let base = format!("/companies/{}", company["id"]);
+    let (_, maker) = api(ui.clone(), "POST", "/tokens".into(), Some(json!({ "role": "maker", "label": "maker" }))).await;
+    let maker = maker["token"].as_str().unwrap().to_string();
+    let entered = |password: &str| json!({ "address": "Owner@Acme.example", "password": password, "host": "127.0.0.1", "port": port, "since": "2025-09-01" });
+
+    // Only the owner connects a mailbox, and a wrong password connects nothing.
+    assert_eq!(api(maker.clone(), "POST", format!("{base}/mailboxes"), Some(entered(PASSWORD))).await.0, StatusCode::FORBIDDEN);
+    let (status, refused) = api(ui.clone(), "POST", format!("{base}/mailboxes"), Some(entered("wrong"))).await;
+    assert_ne!(status, StatusCode::OK);
+    assert!(refused.to_string().contains("did not accept") && !refused.to_string().contains("wrong"), "{refused}");
+    assert_eq!(secrets.len(), 0);
+
+    let (status, connected) = api(ui.clone(), "POST", format!("{base}/mailboxes"), Some(entered(PASSWORD))).await;
+    assert_eq!(status, StatusCode::OK, "{connected}");
+    assert_eq!(connected["address"], "owner@acme.example");
+    assert_eq!(secrets.len(), 1);
+    // Neither the password nor where it is kept is ever returned.
+    assert!(!connected.to_string().contains("abcd") && connected.get("secret_ref").is_none(), "{connected}");
+    let id = connected["id"].as_i64().unwrap();
+
+    // The first check keeps the receipt and leaves the newsletter, which the search found but the rules turn down.
+    let (status, checked) = api(maker.clone(), "POST", format!("{base}/mailboxes/{id}/check"), None).await;
+    assert_eq!(status, StatusCode::OK, "{checked}");
+    assert_eq!((checked["folder"].as_str(), checked["messages_read"].as_i64(), checked["documents_kept"].as_i64()), (Some("Everything"), Some(2), Some(1)), "{checked}");
+    let (_, documents) = api(ui.clone(), "GET", format!("{base}/documents"), None).await;
+    let documents = documents.as_array().unwrap();
+    assert_eq!(documents.len(), 1, "{documents:?}");
+    assert_eq!((documents[0]["source"].as_str(), documents[0]["amount_cents"].as_i64()), (Some("email"), Some(9900)), "{}", documents[0]);
+    assert!(documents[0]["source_detail"].as_str().unwrap().contains("Your receipt from Apple"));
+    // Nothing that was not kept is listed as turned away.
+    let (_, rejections) = api(ui.clone(), "GET", format!("{base}/documents/rejections"), None).await;
+    assert_eq!(rejections.as_array().map(Vec::len), Some(0), "{rejections}");
+
+    // The secret store lost the password, as when the app was renamed or moved to another computer.
+    secrets.delete(&secrets.names()[0]).unwrap();
+    let (_, lost) = api(ui.clone(), "POST", format!("{base}/mailboxes/check"), None).await;
+    assert!(lost[0]["error"].as_str().unwrap().contains("Replace password"), "{lost}");
+    // Only the owner replaces it, and one that does not open the mailbox is not saved.
+    let password = format!("{base}/mailboxes/{id}/password");
+    assert_eq!(api(maker.clone(), "POST", password.clone(), Some(json!({ "password": PASSWORD }))).await.0, StatusCode::FORBIDDEN);
+    for bad in ["wrong", " "] {
+        assert_ne!(api(ui.clone(), "POST", password.clone(), Some(json!({ "password": bad }))).await.0, StatusCode::OK);
+    }
+    assert_eq!(secrets.len(), 0);
+    let (status, replaced) = api(ui.clone(), "POST", password, Some(json!({ "password": PASSWORD }))).await;
+    assert_eq!((status, secrets.len()), (StatusCode::OK, 1), "{replaced}");
+    assert!(!replaced.to_string().contains("abcd") && replaced["last_error"].is_null(), "{replaced}");
+    // What was read before is still on record.
+    assert_eq!((replaced["since"].as_str(), replaced["messages"].as_array().map(Vec::len)), (Some("2025-09-01"), Some(1)), "{replaced}");
+
+    // The next check reads only what arrived since, and a document already kept is not kept twice.
+    mail.lock().unwrap().extend([(9, receipt(1, "99.00")), (10, receipt(2, "25.00"))]);
+    commands.lock().unwrap().clear();
+    let (_, again) = api(ui.clone(), "POST", format!("{base}/mailboxes/check"), None).await;
+    let again = &again[0]["checked"];
+    assert_eq!((again["messages_read"].as_i64(), again["documents_kept"].as_i64(), again["already_kept"].as_i64()), (Some(2), Some(1), Some(1)), "{again}");
+    let (_, listed) = api(ui.clone(), "GET", format!("{base}/mailboxes"), None).await;
+    assert_eq!(listed[0]["messages"].as_array().map(Vec::len), Some(2), "{listed}");
+    assert_eq!(listed[0]["last"]["documents_kept"], 1);
+
+    // The owner deletes one and has the sender ignored. Only the owner or a chat with the owner may do the second.
+    let gone = json!({ "ids": [documents[0]["id"], 9999], "note": "not ours" });
+    assert_eq!(api(maker.clone(), "POST", format!("{base}/documents/delete"), Some(gone)).await.0, StatusCode::FORBIDDEN);
+    let (_, deleted) = api(ui.clone(), "POST", format!("{base}/documents/delete"), Some(json!({ "ids": [documents[0]["id"]], "note": "not ours" }))).await;
+    assert_eq!((deleted["deleted"].as_i64(), deleted["left"].as_array().map(Vec::len)), (Some(1), Some(0)), "{deleted}");
+    // The same message read again does not bring it back.
+    mail.lock().unwrap().push((11, receipt(1, "99.00")));
+    let (_, back) = api(ui.clone(), "POST", format!("{base}/mailboxes/check"), None).await;
+    assert_eq!((back[0]["checked"]["messages_read"].as_i64(), back[0]["checked"]["documents_kept"].as_i64()), (Some(1), Some(0)), "{back}");
+    let rule = json!({ "sender": "Apple.example" });
+    assert_eq!(api(maker.clone(), "POST", format!("{base}/mail-ignores"), Some(rule.clone())).await.0, StatusCode::FORBIDDEN);
+    assert_ne!(api(ui.clone(), "POST", format!("{base}/mail-ignores"), Some(json!({ "sender": " ", "subject": "" }))).await.0, StatusCode::OK);
+    let (_, rules) = api(ui.clone(), "POST", format!("{base}/mail-ignores"), Some(rule)).await;
+    assert_eq!(rules[0]["sender"], "@apple.example", "{rules}");
+    mail.lock().unwrap().push((12, receipt(3, "31.00")));
+    let (_, passed) = api(ui.clone(), "POST", format!("{base}/mailboxes/check"), None).await;
+    assert_eq!((passed[0]["checked"]["ignored"].as_i64(), passed[0]["checked"]["documents_kept"].as_i64()), (Some(1), Some(0)), "{passed}");
+    let (_, rules) = api(ui.clone(), "POST", format!("{base}/mail-ignores/{}/remove", rules[0]["id"]), None).await;
+    assert_eq!(rules.as_array().map(Vec::len), Some(0));
+    mail.lock().unwrap().push((13, receipt(4, "32.00")));
+    let (_, taken) = api(ui.clone(), "POST", format!("{base}/mailboxes/check"), None).await;
+    assert_eq!(taken[0]["checked"]["documents_kept"], 1, "{taken}");
+
+    // The mailbox was only ever opened read-only, and nothing was fetched in a way that marks it read.
+    let sent = commands.lock().unwrap().join("\n").to_uppercase();
+    assert!(sent.contains("EXAMINE") && sent.contains("UID SEARCH UID 5:*") && sent.contains("BODY.PEEK[]"), "{sent}");
+    for changing in ["SELECT", "STORE", "EXPUNGE", "APPEND", "COPY", "MOVE", "DELETE", "BODY[]"] {
+        assert!(!sent.contains(changing), "{changing} in {sent}");
+    }
+
+    // Disconnecting forgets the password and keeps the documents.
+    assert_eq!(api(ui.clone(), "POST", format!("{base}/mailboxes/{id}/disconnect"), None).await.0, StatusCode::OK);
+    assert_eq!(secrets.len(), 0);
+    let (_, documents) = api(ui.clone(), "GET", format!("{base}/documents"), None).await;
+    assert_eq!(documents.as_array().map(Vec::len), Some(2));
+    running.stop().await;
+}

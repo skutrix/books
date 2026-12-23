@@ -1,0 +1,24 @@
+[package]
+name = "skutrix-books-harness"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+skutrix-books-core = { version = "0.1.0-beta.4", path = "../core" }
+skutrix-books-store = { version = "0.1.0-beta.4", path = "../store" }
+anyhow = "1.0.105"
+chrono = "0.4.46"
+portable-pty = "0.9.0"
+reqwest = { version = "0.13.5", default-features = false, features = ["json"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+thiserror = "2.0.21"
+tokio = { version = "1.54.2", features = ["process", "time", "rt", "io-util", "macros", "sync"] }
+tracing = "0.1.45"
+
+[dev-dependencies]
+skutrix-books-server = { path = "../server" }
+tempfile = "3.27.0"
+tokio = { version = "1.54.2", features = ["rt-multi-thread"] }

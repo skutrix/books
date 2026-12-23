@@ -1,0 +1,14 @@
+name: Idea
+description: Something Skutrix Books should do
+labels: [idea]
+body:
+  - type: textarea
+    id: problem
+    attributes: { label: What is hard today, description: The task you are trying to finish, rather than the button you would like. }
+    validations: { required: true }
+  - type: textarea
+    id: idea
+    attributes: { label: What would help }
+  - type: checkboxes
+    id: help
+    attributes: { label: Would you build it, options: [{ label: I would like to work on this }] }
