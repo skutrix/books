@@ -63,6 +63,7 @@ function StatementPanel({ companyId, check, close }: { companyId: number; check:
       <State icon={status.icon} tone={status.tone} label={status.label} />
       <Facts
         items={[
+          // oxlint-disable-next-line react/jsx-key -- Facts gives each row its key.
           ['Closes at', <span className="num">{money(check.closing_cents)}</span>],
           ['Books expect', check.difference_cents !== 0 && <span className="num">{money(check.expected_closing_cents)}</span>],
           ['Difference', check.difference_cents !== 0 && <span className="num font-medium text-warn">{money(check.difference_cents)}</span>],

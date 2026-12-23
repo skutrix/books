@@ -233,6 +233,7 @@ export function Popover({ button, children, className, role = 'dialog', label }:
             style={{ top: at?.top ?? 0, left: at?.left ?? 0, visibility: at ? 'visible' : 'hidden' }}
             className={cx('fixed z-40 max-h-[80vh] max-w-[calc(100vw-1rem)] overflow-auto rounded-lg border border-line bg-surface shadow-[0_8px_24px_-6px_rgb(23_33_29/0.22)]', className)}
           >
+            {/* oxlint-disable-next-line react/refs -- `close` reads the ref when it is called, not here. */}
             {children(close)}
           </div>,
           document.body,

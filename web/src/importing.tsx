@@ -52,6 +52,7 @@ export function ImportPanel({ company, bank, close }: { company: Company; bank: 
         <Facts
           items={[
             ['Lines read', run.data.rows_in_file],
+            // oxlint-disable-next-line react/jsx-key -- Facts gives each row its key.
             ['New', <strong>{run.data.new_transactions}</strong>],
             ['Imported before', run.data.duplicates_skipped],
             ['Already booked', run.data.matched],

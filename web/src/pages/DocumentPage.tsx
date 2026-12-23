@@ -377,10 +377,12 @@ export function DocumentPage({ company, id }: { company: Company; id: number }) 
               <Facts
                 items={[
                   ['File', d.filename],
+                  // oxlint-disable-next-line react/jsx-key -- Facts gives each row its key.
                   ['Kept in', <span className="text-xs break-all">documents/{d.stored_path}</span>],
                   ['Size', fileSize(d.size_bytes)],
                   ['Added', `${when(d.added_at)} by ${d.added_by_label}`],
                   ['Source', [SOURCES[d.source] ?? d.source, d.source_detail].filter(Boolean).join(': ')],
+                  // oxlint-disable-next-line react/jsx-key -- Facts gives each row its key.
                   ['SHA-256', <span className="text-xs break-all">{d.sha256}</span>],
                 ]}
               />

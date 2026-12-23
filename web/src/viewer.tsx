@@ -17,8 +17,6 @@ export function useDocumentFile(asked: { companyId: number; id: number } | null)
     if (companyId === undefined || id === undefined) return
     let stopped = false
     let url = ''
-    setLoaded(null)
-    setError(null)
     fetchDocument(companyId, id)
       .then(async ({ blob, filename }) => {
         if (stopped) return
@@ -31,6 +29,8 @@ export function useDocumentFile(asked: { companyId: number; id: number } | null)
     return () => {
       stopped = true
       if (url) URL.revokeObjectURL(url)
+      setLoaded(null)
+      setError(null)
     }
   }, [companyId, id])
   return { loaded, error }

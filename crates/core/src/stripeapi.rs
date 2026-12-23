@@ -157,12 +157,12 @@ txn_4,refund,re_1,-5.00,0.00,-5.00,usd,2026-01-10 03:10,\n";
 
     #[test]
     fn keys_are_told_apart_by_prefix_and_never_echoed() {
-        assert_eq!(key_kind("rk_live_51AbCdEfGhIjKlMnOpQrSt").unwrap(), KeyKind::Restricted);
-        assert_eq!(key_kind("sk_test_51AbCdEfGhIjKlMnOpQrSt").unwrap(), KeyKind::FullAccess);
-        for bad in ["pk_live_51AbCdEfGhIjKlMnOpQrSt", "rk_live_short", "hello there this is not a key", "rk_live_51AbCd EfGhIjKlMnOpQrSt"] {
+        assert_eq!(key_kind("rk_live_an_invented_key_QrSt").unwrap(), KeyKind::Restricted);
+        assert_eq!(key_kind("sk_test_an_invented_key_QrSt").unwrap(), KeyKind::FullAccess);
+        for bad in ["pk_live_an_invented_key_QrSt", "rk_live_short", "hello there this is not a key", "rk_live_an invented_key_QrSt"] {
             let message = key_kind(bad).unwrap_err().to_string();
             assert!(!message.contains(bad), "{message}");
         }
-        assert_eq!(key_hint("rk_live_51AbCdEfGhIjKlMnOpQrSt"), "…QrSt");
+        assert_eq!(key_hint("rk_live_an_invented_key_QrSt"), "…QrSt");
     }
 }
