@@ -6,8 +6,8 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
-skutrix-books-core = { version = "0.1.0-beta.4", path = "../core" }
-skutrix-books-store = { version = "0.1.0-beta.4", path = "../store" }
+skutrix-books-core = { version = "0.1.0-beta.5", path = "../core" }
+skutrix-books-store = { version = "0.1.0-beta.5", path = "../store" }
 anyhow = "1.0.105"
 chrono = "0.4.46"
 portable-pty = "0.9.0"
