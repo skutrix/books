@@ -318,7 +318,7 @@ impl Store {
 
     async fn set_status(&self, row: &Tracked, by: i64, status: &str, check: &StatementCheck, reconciliation_id: Option<i64>, event: Option<(&str, &str)>) -> StoreResult<()> {
         let _guard = self.write.lock().await;
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_write().await?;
         sqlx::query(
             "UPDATE statement_reconciliations SET status = ?2, difference_cents = ?3, reconciliation_id = COALESCE(?4, reconciliation_id), updated_at = ?5,
                     attempts = CASE WHEN ?2 = 'reconciled' THEN 0 ELSE attempts END,
@@ -439,7 +439,7 @@ impl Store {
         };
         {
             let _guard = self.write.lock().await;
-            let mut tx = self.pool.begin().await?;
+            let mut tx = self.begin_write().await?;
             sqlx::query("UPDATE statement_reconciliations SET status = ?2, explanation = ?3, attempts = attempts + 1, difference_cents = ?4, updated_at = ?5 WHERE document_id = ?1")
                 .bind(document_id)
                 .bind(status)
@@ -465,7 +465,7 @@ impl Store {
         }
         {
             let _guard = self.write.lock().await;
-            let mut tx = self.pool.begin().await?;
+            let mut tx = self.begin_write().await?;
             sqlx::query("UPDATE statement_reconciliations SET status = 'open', attempts = 0, explanation = ?2, updated_at = ?3 WHERE document_id = ?1")
                 .bind(document_id)
                 .bind(if note.trim().is_empty() { row.explanation.clone() } else { format!("Owner: {}", note.trim()) })

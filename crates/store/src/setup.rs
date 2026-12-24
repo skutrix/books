@@ -223,7 +223,7 @@ impl Store {
             return Err(CoreError::Invalid("company name is required".into()).into());
         }
         let _guard = self.write.lock().await;
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_write().await?;
         let id = sqlx::query("INSERT INTO companies (name, entity_type, tax_basis, created_at) VALUES (?1, ?2, ?3, ?4)")
             .bind(name.trim())
             .bind(entity.as_str())
@@ -266,7 +266,7 @@ impl Store {
         ensure(actor, Action::Administer)?;
         self.company(company_id).await?;
         let _guard = self.write.lock().await;
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_write().await?;
         ensure_new_account(&mut tx, company_id, draft).await?;
         let id = insert_account(&mut tx, company_id, draft).await?;
         tx.commit().await?;
@@ -345,7 +345,7 @@ impl Store {
             return Err(CoreError::Invalid("bank account name is required".into()).into());
         }
         let _guard = self.write.lock().await;
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_write().await?;
         let taken: Option<i64> = sqlx::query_scalar("SELECT id FROM bank_accounts WHERE company_id = ?1 AND name = ?2").bind(company_id).bind(name.trim()).fetch_optional(&mut *tx).await?;
         if taken.is_some() {
             return Err(StoreError::Conflict(format!("there is already a bank account named {}", name.trim())));

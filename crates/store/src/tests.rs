@@ -511,6 +511,23 @@ async fn a_bank_account_can_be_made_together_with_its_account_in_the_books() {
 }
 
 #[tokio::test]
+async fn a_save_waits_until_an_earlier_one_is_undone() {
+    use skutrix_books_core::ledger::AccountDraft;
+    use skutrix_books_core::AccountType;
+    let f = fixture().await;
+    let draft = AccountDraft { code: "6060".into(), name: "Travel".into(), kind: AccountType::Expense, subtype: None };
+
+    // A refused save is undone in the background, so it can still hold the database when the next one starts.
+    let refused = f.store.pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+    let undo = async {
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        drop(refused);
+    };
+    let (saved, ()) = tokio::join!(f.store.add_account(&f.human, f.company, &draft), undo);
+    assert_eq!(saved.unwrap().code, "6060");
+}
+
+#[tokio::test]
 async fn history_is_brought_over_as_reviewed_accounts_and_one_batch() {
     use skutrix_books_core::ledger::{AccountDraft, BatchDraft};
     use skutrix_books_core::AccountType;

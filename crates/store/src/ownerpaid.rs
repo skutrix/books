@@ -191,7 +191,7 @@ impl Store {
         let (draft, payee) = self.owner_paid_draft(actor, company_id, expense, true).await?;
         let entry = {
             let _guard = self.write.lock().await;
-            let mut tx = self.pool.begin().await?;
+            let mut tx = self.begin_write().await?;
             let entry = post_entry(&mut tx, company_id, &draft, None, None, actor.token_id).await?;
             tx.commit().await?;
             entry

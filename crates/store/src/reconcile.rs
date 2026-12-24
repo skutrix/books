@@ -312,7 +312,7 @@ impl Store {
             ))
             .into());
         }
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_write().await?;
         insert_match(&mut tx, bank_transaction_id, entry_id, txn.bank_account_id, actor.token_id, note.trim()).await?;
         tx.commit().await?;
         Ok(self.bank_transaction(company_id, bank_transaction_id).await?.expect("the line was just read"))
@@ -329,7 +329,7 @@ impl Store {
             return Err(StoreError::Conflict("this bank line is not linked to an entry".into()));
         }
         // The removed link is kept on record, so it can be put back.
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_write().await?;
         sqlx::query(
             "INSERT INTO bank_match_removals (bank_transaction_id, entry_id, note, removed_by, removed_at)
              SELECT bank_transaction_id, entry_id, note, ?2, ?3 FROM bank_matches WHERE bank_transaction_id = ?1",

@@ -434,7 +434,7 @@ impl Store {
         self.company(company_id).await?;
         let id = {
             let _guard = self.write.lock().await;
-            let mut tx = self.pool.begin().await?;
+            let mut tx = self.begin_write().await?;
             validate_payload(&mut tx, company_id, kind, &payload, bank_transaction_id).await?;
             ensure_evidence(&mut tx, actor, bank_transaction_id, rationale).await?;
             let id = insert_proposal(&mut tx, company_id, kind, &payload, rationale.trim(), bank_transaction_id, None, actor.token_id).await?;
@@ -538,7 +538,7 @@ impl Store {
         }
         {
             let _guard = self.write.lock().await;
-            let mut tx = self.pool.begin().await?;
+            let mut tx = self.begin_write().await?;
             let p = load(&mut tx, id).await?;
             if actor.role != Role::Human && actor.token_id != p.proposer.token_id {
                 return Err(CoreError::Forbidden("only the session that made a proposal may revise it".into()).into());
@@ -571,7 +571,7 @@ impl Store {
         ensure(actor, Action::Propose)?;
         {
             let _guard = self.write.lock().await;
-            let mut tx = self.pool.begin().await?;
+            let mut tx = self.begin_write().await?;
             let p = load(&mut tx, id).await?;
             if actor.role != Role::Human && actor.token_id != p.proposer.token_id {
                 return Err(CoreError::Forbidden("only the session that made a proposal may withdraw it".into()).into());
@@ -596,7 +596,7 @@ impl Store {
         let mut statement = None;
         {
             let _guard = self.write.lock().await;
-            let mut tx = self.pool.begin().await?;
+            let mut tx = self.begin_write().await?;
             let mut p = load(&mut tx, id).await?;
             ensure_can_review(actor, &p.proposer, p.status)?;
             let mut note = note.to_string();
@@ -687,7 +687,7 @@ impl Store {
         }
         {
             let _guard = self.write.lock().await;
-            let mut tx = self.pool.begin().await?;
+            let mut tx = self.begin_write().await?;
             let p = load(&mut tx, id).await?;
             ensure_can_review(actor, &p.proposer, p.status)?;
             let outcome = if actor.role == Role::Human { ProposalStatus::Rejected } else { rejection_outcome(p.revision) };
@@ -716,7 +716,7 @@ impl Store {
         }
         {
             let _guard = self.write.lock().await;
-            let mut tx = self.pool.begin().await?;
+            let mut tx = self.begin_write().await?;
             let p = load(&mut tx, id).await?;
             if p.status != ProposalStatus::Proposed {
                 return bad(format!("only proposals awaiting review can be escalated; this one is '{}'", p.status));
@@ -775,7 +775,7 @@ impl Store {
         }
         {
             let _guard = self.write.lock().await;
-            let mut tx = self.pool.begin().await?;
+            let mut tx = self.begin_write().await?;
             // The owner's answer starts the line afresh, so a reviewer can again turn the proposal down once.
             let sent = sqlx::query(
                 "UPDATE proposals SET status = 'proposed', revision = 0, reviewed_by = NULL, reviewed_at = NULL, review_note = NULL, question = NULL, choices = NULL

@@ -433,7 +433,7 @@ impl Store {
         self.company(company_id).await?;
         let id = {
             let _guard = self.write.lock().await;
-            let mut tx = self.pool.begin().await?;
+            let mut tx = self.begin_write().await?;
             let (name, names, site) = check_draft(&mut tx, company_id, None, draft).await?;
             // What the owner told the fetch job about this vendor before it had a page of its own.
             let note: Option<String> = sqlx::query_scalar("SELECT note FROM fetch_notes WHERE company_id = ?1 AND vendor = ?2 COLLATE NOCASE").bind(company_id).bind(&name).fetch_optional(&mut *tx).await?;
@@ -464,7 +464,7 @@ impl Store {
         ensure(actor, Action::Administer)?;
         {
             let _guard = self.write.lock().await;
-            let mut tx = self.pool.begin().await?;
+            let mut tx = self.begin_write().await?;
             let before: Option<String> = sqlx::query_scalar("SELECT name FROM vendors WHERE id = ?1 AND company_id = ?2").bind(id).bind(company_id).fetch_optional(&mut *tx).await?;
             let Some(before) = before else { return not_found(format!("vendor {id}")) };
             let (name, mut names, site) = check_draft(&mut tx, company_id, Some(id), draft).await?;
