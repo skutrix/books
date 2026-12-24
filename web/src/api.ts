@@ -240,6 +240,9 @@ export const DOCUMENT_STATES: Record<string, { label: string; tone: 'neutral' | 
 
 export type DocumentHit = DocumentInfo & { score: number; exact: boolean; snippet: string }
 
+/** `counts` are of all documents by state, `months` and `ids` of the ones found. Only the first part carries `ids`. */
+export type DocumentPage = { counts: Record<string, number>; shown_documents: number; months: MonthCount[]; ids: number[]; documents: DocumentHit[] }
+
 export type DocumentCandidate = {
   entry_id: number | null
   bank_transaction_id: number | null
@@ -270,7 +273,7 @@ export type MissingDocument = {
   possible_documents: number
 }
 
-export type MissingReport = { count: number; amount_cents: number; items: MissingDocument[] }
+export type MissingReport = { count: number; amount_cents: number; months: MonthCount[]; items: MissingDocument[] }
 
 export type DocumentRule = { id: number; code: string; name: string; type: string; needs_document: boolean; set_by_owner: boolean }
 

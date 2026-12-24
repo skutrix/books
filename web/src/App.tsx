@@ -107,7 +107,7 @@ function useWaiting(company: Company): Record<string, { count: number; more?: bo
   const escalated = useQuery({ queryKey: ['proposals', company.id, 'escalated'], queryFn: () => api<Proposal[]>(`${base}/proposals?status=escalated&limit=1000`) })
   const statements = useQuery({ queryKey: ['statements', company.id, 'status=escalated'], queryFn: () => api<unknown[]>(`${base}/statements?status=escalated`) })
   const uncategorized = useQuery({ queryKey: ['bank-transactions', company.id, 'uncategorized'], queryFn: () => api<BankTransaction[]>(`${base}/bank-transactions?status=uncategorized&limit=1000`) })
-  const missing = useQuery({ queryKey: ['missing-documents', company.id, ''], queryFn: () => api<MissingReport>(`${base}/documents/missing?`) })
+  const missing = useQuery({ queryKey: ['missing-documents', company.id, ''], queryFn: () => api<MissingReport>(`${base}/documents/missing?limit=1`) })
   const review = (escalated.data?.length ?? 0) + (statements.data?.length ?? 0)
   const isPlatform = usePlatformIds(company)
   const platformList = useQuery({ queryKey: ['platforms', company.id], queryFn: () => api<PlatformList>(`${base}/platforms`) })
@@ -264,7 +264,7 @@ function Shell({ company }: { company: Company }) {
         <DocumentViewer />
         <Sidebar company={company} path={path} chatOpen={chatOpen} toggleChat={() => showChat(!chatOpen)} />
         <div className="@container/work relative flex min-w-0 flex-1">
-          <main ref={main} onScroll={(e) => scrolled.set(current.current, e.currentTarget.scrollTop)} className="@container relative min-w-0 flex-1 overflow-auto [scrollbar-gutter:stable] px-6 pt-4 pb-10">
+          <main ref={main} onScroll={(e) => scrolled.set(current.current, e.currentTarget.scrollTop)} className="@container relative min-w-0 flex-1 overflow-auto [scrollbar-gutter:stable] px-6 pt-4 pb-10 [--under:-1rem]">
             {shown && (shown.note || shown.waiting) && (
               <div role="status" className="mb-3 flex items-center gap-2.5 rounded-md bg-accent-soft py-1.5 pr-1.5 pl-3">
                 <Bot size={16} strokeWidth={1.75} className="shrink-0 text-accent" aria-hidden />

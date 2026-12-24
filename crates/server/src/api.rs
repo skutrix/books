@@ -120,6 +120,7 @@ pub fn router() -> Router<App> {
         .route("/companies/{company}/documents", get(list_documents).post(add_document).layer(axum::extract::DefaultBodyLimit::max(40 * 1024 * 1024)))
         .route("/companies/{company}/documents/check", get(check_documents))
         .route("/companies/{company}/documents/search", get(search_documents))
+        .route("/companies/{company}/documents/page", get(document_page))
         .route("/companies/{company}/documents/rejections", get(document_rejections))
         .route("/companies/{company}/documents/match", post(match_documents))
         .route("/companies/{company}/documents/missing", get(missing_documents))
@@ -753,6 +754,10 @@ async fn add_document(State(store): State<App>, Extension(actor): Extension<Acto
 
 async fn search_documents(State(store): State<App>, Path(company): Path<i64>, Query(search): Query<skutrix_books_store::DocumentSearch>) -> ApiResult<Value> {
     ok(store.search_documents(company, &search).await?)
+}
+
+async fn document_page(State(store): State<App>, Path(company): Path<i64>, Query(search): Query<skutrix_books_store::DocumentSearch>) -> ApiResult<Value> {
+    ok(store.document_page(company, &search).await?)
 }
 
 async fn document_rejections(State(store): State<App>, Path(company): Path<i64>) -> ApiResult<Value> {

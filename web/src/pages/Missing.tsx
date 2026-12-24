@@ -1,4 +1,4 @@
-import { keepPreviousData, useMutation, useQuery } from '@tanstack/react-query'
+import { useMutation, useQuery } from '@tanstack/react-query'
 import { CircleCheck, CircleDashed, FileSearch, FileX, SearchX, TriangleAlert, Upload, type LucideIcon } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { api, money, uploadDocument, type Company, type DocumentRule, type FetchTargets, type JobOverview, type MissingDocument, type MissingReport } from '../api'
@@ -6,10 +6,11 @@ import { DOCUMENT_FILES } from '../evidence'
 import { day, when } from '../format'
 import { useRefresh } from '../refresh'
 import { pollEvery } from '../live'
+import { LongList, ROW, useLongList } from '../longlist'
 import { NO_FILTER } from '../recordfilter'
 import { go, keep, useKept } from '../router'
 import { useNotify } from '../undo'
-import { Button, Empty, ErrorNote, Field, FilterBar, Fold, IconButton, Input, Loading, Notice, Prose, Row, Section, SidePanel, State, Table, Td, Th, Two } from '../ui'
+import { Button, Empty, ErrorNote, Field, FilterBar, Fold, IconButton, Input, Loading, Notice, Prose, Row, Section, SidePanel, State, Td, Th, Two } from '../ui'
 
 /** Collecting missing documents from vendors' sites with the owner's own browser. */
 export function FetchPanel({ company, waiting, close }: { company: Company; waiting: number; close: () => void }) {
@@ -154,10 +155,11 @@ export function MissingList({ company, find }: { company: Company; find: (amount
   if (filter.from) params.set('from', filter.from)
   if (filter.to) params.set('to', filter.to)
   const query = params.toString()
-  const missing = useQuery({
-    queryKey: ['missing-documents', company.id, query],
-    queryFn: () => api<MissingReport>(`/companies/${company.id}/documents/missing?${query}`),
-    placeholderData: keepPreviousData,
+  const missing = useLongList<MissingReport, MissingDocument>({
+    name: ['missing-documents', company.id, 'list'],
+    path: `/companies/${company.id}/documents/missing?${query}`,
+    total: (r) => r.count,
+    rows: (r) => r.items,
   })
   const attach = useMutation({
     mutationFn: async ({ line, files }: { line: number; files: File[] }) => {
@@ -181,8 +183,7 @@ export function MissingList({ company, find }: { company: Company; find: (amount
     keep(`bank.${m.bank_account_id}.filter`, { ...NO_FILTER, from: m.date, to: m.date })
     go(`/bank/${m.bank_account_id}/review`)
   }
-  const report = missing.data
-  const items = report?.items ?? []
+  const report = missing.answer
   return (
     <>
       <ErrorNote error={missing.error ?? attach.error} />
@@ -197,78 +198,82 @@ export function MissingList({ company, find }: { company: Company; find: (amount
           if (files.length > 0 && attachTo !== null) attach.mutate({ line: attachTo, files })
         }}
       />
-      <FilterBar
-        search={filter.text}
-        onSearch={(text) => setFilter({ ...filter, text })}
-        placeholder="Search vendor, account or memo"
-        active={filter.from || filter.to ? 1 : 0}
-        clear={() => setFilter({ text: '', from: '', to: '' })}
-        fields={
+      <LongList
+        list={missing}
+        months={report?.months ?? []}
+        columns={6}
+        bar={
+          <FilterBar
+            search={filter.text}
+            onSearch={(text) => setFilter({ ...filter, text })}
+            placeholder="Search vendor, account or memo"
+            active={filter.from || filter.to ? 1 : 0}
+            clear={() => setFilter({ text: '', from: '', to: '' })}
+            fields={
+              <>
+                <Field label="From">
+                  <Input type="date" value={filter.from} onChange={(e) => setFilter({ ...filter, from: e.target.value })} />
+                </Field>
+                <Field label="To">
+                  <Input type="date" value={filter.to} onChange={(e) => setFilter({ ...filter, to: e.target.value })} />
+                </Field>
+              </>
+            }
+          >
+            {report && report.count > 0 && <span className="num text-muted">{money(report.amount_cents)} without a document</span>}
+          </FilterBar>
+        }
+        empty={
+          report ? (
+            <Empty icon={query ? SearchX : CircleCheck}>{query ? 'Nothing is missing under this filter.' : 'Every payment that waits to be posted has the document it needs.'}</Empty>
+          ) : (
+            !missing.error && <Loading rows={10} />
+          )
+        }
+        head={
           <>
-            <Field label="From">
-              <Input type="date" value={filter.from} onChange={(e) => setFilter({ ...filter, from: e.target.value })} />
-            </Field>
-            <Field label="To">
-              <Input type="date" value={filter.to} onChange={(e) => setFilter({ ...filter, to: e.target.value })} />
-            </Field>
+            <Th className="w-26">Date</Th>
+            <Th>Record</Th>
+            <Th className="w-52 @max-3xl:hidden">Account</Th>
+            <Th className="w-52 @max-2xl:hidden">Status</Th>
+            <Th right className="w-28">
+              Amount
+            </Th>
+            <Th className="w-28">
+              <span className="sr-only">Actions</span>
+            </Th>
           </>
         }
-      >
-        {report && report.count > 0 && <span className="num text-muted">{money(report.amount_cents)} without a document</span>}
-      </FilterBar>
-      {missing.isPending ? (
-        <Loading />
-      ) : items.length === 0 ? (
-        <Empty icon={query ? SearchX : CircleCheck}>{query ? 'Nothing is missing under this filter.' : 'Every payment that waits to be posted has the document it needs.'}</Empty>
-      ) : (
-        <Table
-          head={
-            <>
-              <Th className="w-26">Date</Th>
-              <Th>Record</Th>
-              <Th className="w-52 @max-3xl:hidden">Account</Th>
-              <Th className="w-52 @max-2xl:hidden">Status</Th>
-              <Th right className="w-28">
-                Amount
-              </Th>
-              <Th className="w-28">
-                <span className="sr-only">Actions</span>
-              </Th>
-            </>
-          }
-        >
-          {items.map((m) => (
-            <Row key={m.proposal_id ? `p${m.proposal_id}` : m.bank_transaction_id} open={() => open(m)}>
-              <Td className="num text-muted">{day(m.date)}</Td>
-              <Td>
-                <Two main={m.memo} sub={m.bank_description && m.bank_description !== m.memo ? m.bank_description : undefined} />
-              </Td>
-              <Td className="truncate text-muted @max-3xl:hidden" title={m.accounts}>
-                {m.accounts}
-              </Td>
-              <Td className="@max-2xl:hidden">
-                <State {...STANDS[m.status]} />
-              </Td>
-              <Td right>{money(m.amount_cents)}</Td>
-              <Td right className="!py-1 whitespace-nowrap">
-                {m.possible_documents > 0 && <IconButton icon={FileSearch} label={`${m.possible_documents} kept with this amount`} className="text-accent" onClick={() => find(m.amount_cents)} />}
-                {m.bank_transaction_id !== null && (
-                  <IconButton
-                    icon={Upload}
-                    label="Attach a file"
-                    busy={attach.isPending && attachTo === m.bank_transaction_id}
-                    onClick={() => {
-                      setAttachTo(m.bank_transaction_id)
-                      fileInput.current?.click()
-                    }}
-                  />
-                )}
-              </Td>
-            </Row>
-          ))}
-        </Table>
-      )}
-      {report && report.count > items.length && <p className="py-3 text-muted">The newest {items.length} of {report.count.toLocaleString()}. Search or filter to reach the rest.</p>}
+        row={(m, index) => (
+          <Row key={m.proposal_id ? `p${m.proposal_id}` : m.bank_transaction_id} index={index} height={ROW} open={() => open(m)}>
+            <Td className="num text-muted">{day(m.date)}</Td>
+            <Td>
+              <Two main={m.memo} sub={m.bank_description && m.bank_description !== m.memo ? m.bank_description : undefined} />
+            </Td>
+            <Td className="truncate text-muted @max-3xl:hidden" title={m.accounts}>
+              {m.accounts}
+            </Td>
+            <Td className="@max-2xl:hidden">
+              <State {...STANDS[m.status]} />
+            </Td>
+            <Td right>{money(m.amount_cents)}</Td>
+            <Td right className="!py-1 whitespace-nowrap">
+              {m.possible_documents > 0 && <IconButton icon={FileSearch} label={`${m.possible_documents} kept with this amount`} className="text-accent" onClick={() => find(m.amount_cents)} />}
+              {m.bank_transaction_id !== null && (
+                <IconButton
+                  icon={Upload}
+                  label="Attach a file"
+                  busy={attach.isPending && attachTo === m.bank_transaction_id}
+                  onClick={() => {
+                    setAttachTo(m.bank_transaction_id)
+                    fileInput.current?.click()
+                  }}
+                />
+              )}
+            </Td>
+          </Row>
+        )}
+      />
     </>
   )
 }

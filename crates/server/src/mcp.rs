@@ -1135,7 +1135,7 @@ impl BooksMcp {
                 Ok(json!({ "kept": count("kept"), "duplicates": count("duplicate"), "rejected": count("rejected"), "files": outcomes }))
             }
             "search_documents" => {
-                let search = skutrix_books_store::DocumentSearch { text: a.text.clone(), from: a.from, to: a.to, kind: a.document_kind, amount_cents: a.amount_cents, state: a.state.clone(), limit: a.limit };
+                let search = skutrix_books_store::DocumentSearch { text: a.text.clone(), from: a.from, to: a.to, kind: a.document_kind, amount_cents: a.amount_cents, state: a.state.clone(), limit: a.limit, skip: 0 };
                 out(store.search_documents(self.company(a.company_id).await?, &search).await?)
             }
             "list_document_candidates" => out(store.document_candidates(self.company(a.company_id).await?, need(a.document_id, "document_id")?).await?),
@@ -1150,7 +1150,7 @@ impl BooksMcp {
             "list_fetch_targets" => out(store.fetch_targets(self.company(a.company_id).await?).await?),
             "collect_downloads" => out(store.collect_downloads(actor, self.company(a.company_id).await?, a.source_detail.as_deref().unwrap_or("")).await?),
             "list_missing_documents" => {
-                let filter = skutrix_books_store::MissingFilter { from: a.from, to: a.to, account_id: a.account_id, text: a.text.clone(), limit: a.limit.map(|n| n.min(2000)) };
+                let filter = skutrix_books_store::MissingFilter { from: a.from, to: a.to, account_id: a.account_id, text: a.text.clone(), limit: a.limit.map(|n| n.min(2000)), skip: 0 };
                 out(store.missing_documents(self.company(a.company_id).await?, &filter).await?)
             }
             "read_statement" => out(store.read_statement(actor, self.company(a.company_id).await?, need(a.document_id, "document_id")?, a.bank_account_id).await?),

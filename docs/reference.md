@@ -75,7 +75,7 @@ An invoice, receipt or vendor statement on which nothing was due (a total of zer
 
 States: Matched, Waiting for a record, Unmatched, No charge, Needs a look, Filed (kinds that support no single record), Set aside (kept, but not financial).
 
-**Search** (`search_documents`, and the Documents page) filters by words, date range, kind, state and an amount printed in the document. Words are looked up in a full-text index; when spelling differs, documents with similar spelling follow, marked as similar. The likeness measure compares letter sequences, so it finds misspellings and broken words but not synonyms. It sits behind an `Embedder` trait so that a language-model embedder can replace it.
+**Search** (`search_documents`, and the Documents page) filters by words, date range, kind, state and an amount printed in the document. Words are looked up in a full-text index; when spelling differs, documents with similar spelling follow, marked as similar. The page lists exact finds newest first, and shows similar ones only when nothing is found exactly. The likeness measure compares letter sequences, so it finds misspellings and broken words but not synonyms. It sits behind an `Embedder` trait so that a language-model embedder can replace it.
 
 **Missing documents** lists payments that are not posted yet, should have a document and have none, with the total. A document is looked for while a payment is open, because it helps to choose the category and is the proof. Money out of a bank or card account is listed even before it has a category.
 

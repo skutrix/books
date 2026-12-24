@@ -342,7 +342,7 @@ export function SidePanel({ title, subtitle, actions, close, children, footer }:
           <IconButton icon={X} label="Close" onClick={close} />
         </div>
       </header>
-      <div className="min-h-0 flex-1 space-y-5 overflow-auto px-5 pt-1 pb-6">{children}</div>
+      <div className="min-h-0 flex-1 space-y-5 overflow-auto px-5 pt-1 pb-6 [--under:-0.25rem]">{children}</div>
       {footer && <footer className="border-t border-line px-5 py-3">{footer}</footer>}
     </div>,
     slot,
@@ -504,7 +504,9 @@ export function Table({ children, head, cols, rows }: { children: ReactNode; hea
   )
 }
 
-/** `className` gives the column its width; a column with "@max-3xl:hidden" steps aside when the page is narrow. */
+/** A table's head stays in view at the top of what scrolls. `--under` is where that is: a scrolling area sets it to take back the
+ *  space at its own top, where rows would show above the head, and a list with a bar over its head to the height of that bar.
+ *  `className` gives the column its width; a column with "@max-3xl:hidden" steps aside when the page is narrow. */
 export function Th({ children, right, className }: { children?: ReactNode; right?: boolean; className?: string }) {
   return (
     <th scope="col" className={cx('sticky top-[var(--under,0px)] z-10 truncate border-b border-line bg-surface px-2 py-2 shadow-[1px_0_0_var(--color-surface),-1px_0_0_var(--color-surface)] text-xs font-medium text-muted first:pl-0 last:pr-0', right ? 'text-right' : 'text-left', className)}>

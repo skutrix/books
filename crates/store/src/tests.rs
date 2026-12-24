@@ -1583,6 +1583,47 @@ fn hostco_invoice(paid: NaiveDate) -> NewDocument {
 }
 
 #[tokio::test]
+async fn documents_and_missing_ones_are_read_a_part_at_a_time_and_counted_in_all() {
+    use crate::{DocumentSearch, IntakeOptions, MissingFilter};
+    let f = fixture().await;
+    let keep = |name: &str, text: String| {
+        let new = NewDocument { filename: name.into(), bytes: text.into_bytes(), source: "upload".into(), ..Default::default() };
+        let f = &f;
+        async move { f.store.intake_document(&f.human, f.company, new, IntakeOptions::default()).await.unwrap().document.unwrap().id }
+    };
+    let bill = |n: i64, day: &str| format!("Hostco LLC\nInvoice\nInvoice number: {n}\nInvoice date: {day}\nBill to\nAcme Inc\nCloud hosting\nSubtotal $25.00\nTotal in USD $25.00\n");
+    // Added out of order, so that the list is seen to go by the date on each.
+    let march = keep("a.txt", bill(3001, "Mar 5, 2026")).await;
+    let january = keep("b.txt", bill(1001, "Jan 5, 2026")).await;
+    let late_january = keep("c.txt", bill(1002, "Jan 20, 2026")).await;
+    let aside = keep("notes.txt", "Meeting notes: we discussed the budget of 1,250.00 for next quarter and agreed to revisit it at the next planning session.".into()).await;
+    f.store.review_document(&f.maker, f.company, aside, "not_financial", "meeting notes, not a bill").await.unwrap();
+
+    let page = |search: DocumentSearch| { let f = &f; async move { f.store.document_page(f.company, &search).await.unwrap() } };
+    let shown = |p: &crate::DocumentPage| p.documents.iter().map(|h| h.document.id).collect::<Vec<_>>();
+    let counted = |months: &[crate::MonthCount]| months.iter().map(|m| (m.month.clone(), m.lines)).collect::<Vec<_>>();
+    let first = page(DocumentSearch { limit: Some(2), ..Default::default() }).await;
+    assert_eq!((shown(&first), first.ids.clone(), first.shown_documents), (vec![march, late_january], vec![march, late_january, january], 3));
+    assert_eq!(counted(&first.months), [("2026-03".to_string(), 1), ("2026-01".to_string(), 2)]);
+    assert_eq!((first.counts["set_aside"], first.counts.values().sum::<i64>()), (1, 4), "what was set aside is counted, but not listed unasked");
+    let rest = page(DocumentSearch { limit: Some(2), skip: 2, ..Default::default() }).await;
+    assert!(shown(&rest) == [january] && rest.ids.is_empty() && rest.shown_documents == 3, "{rest:?}");
+    assert_eq!(shown(&page(DocumentSearch { state: Some("set_aside".into()), ..Default::default() }).await), [aside]);
+    // The very words are found newest first. What is only alike is shown when there is nothing else, without months.
+    let found = page(DocumentSearch { text: Some("hosting".into()), ..Default::default() }).await;
+    assert!(shown(&found) == [march, late_january, january] && found.months.len() == 2, "{found:?}");
+    assert_eq!(shown(&page(DocumentSearch { text: Some("1002".into()), ..Default::default() }).await), [late_january]);
+    let alike = page(DocumentSearch { text: Some("Hostko invoise".into()), ..Default::default() }).await;
+    assert!(alike.shown_documents == 3 && alike.documents.iter().all(|h| !h.exact) && alike.months.is_empty(), "{alike:?}");
+
+    let csv = "Date,Description,Amount,Reference\n05/02/2026,GLOBEX,-25.00,G1\n06/02/2026,INITECH,-30.00,G2\n06/03/2026,OTHERCO,-35.00,G3\n";
+    f.store.import_bank_csv(&f.maker, f.company, f.bank, "bank.csv", csv, &CsvOptions::default()).await.unwrap();
+    let report = f.store.missing_documents(f.company, &MissingFilter { limit: Some(1), skip: 2, ..Default::default() }).await.unwrap();
+    assert_eq!((report.count, report.amount_cents, counted(&report.months)), (3, 9000, vec![("2026-06".to_string(), 2), ("2026-05".to_string(), 1)]));
+    assert_eq!(report.items.iter().map(|m| (m.memo.as_str(), m.possible_documents)).collect::<Vec<_>>(), [("GLOBEX", 3)], "three kept invoices are for this amount");
+}
+
+#[tokio::test]
 async fn the_reviewer_posts_an_expense_only_with_its_document() {
     use crate::{IntakeOptions, MissingFilter};
     use skutrix_books_core::jobs::JobKey;

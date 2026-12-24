@@ -11,11 +11,13 @@
 use skutrix_books_core::policy::{ensure, Action};
 use skutrix_books_core::Actor;
 use chrono::NaiveDate;
+use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 use sqlx::{FromRow, SqliteConnection};
 
 use crate::documents::{ENTRY_EVIDENCE, LINE_EVIDENCE};
 use crate::intake::NEEDS_DOCUMENT;
+use crate::register::{months, MonthCount};
 use crate::{not_found, Store, StoreResult};
 
 /// The bank's words for line `t`, with the statement's details when known.
@@ -57,6 +59,8 @@ pub struct MissingFilter {
     /// Words that must all appear in the memo, the accounts or the bank line.
     pub text: Option<String>,
     pub limit: Option<i64>,
+    /// How many of the newest to leave out, so that a long list can be read a part at a time.
+    pub skip: i64,
 }
 
 /// A payment that is not posted yet and has no document.
@@ -77,6 +81,7 @@ pub struct MissingDocument {
     /// The bank's words for the payment, with the statement's details when known.
     pub bank_description: Option<String>,
     /// Kept documents, attached to nothing, in which this amount is printed.
+    #[sqlx(default)]
     pub possible_documents: i64,
 }
 
@@ -85,6 +90,9 @@ pub struct MissingReport {
     /// All that are missing under the filter, of which `items` may be only the first.
     pub count: i64,
     pub amount_cents: i64,
+    /// The months of all of them, newest first.
+    pub months: Vec<MonthCount>,
+    /// From `skip` on, cut to `limit`.
     pub items: Vec<MissingDocument>,
 }
 
@@ -118,10 +126,7 @@ impl Store {
     /// account counts while nobody has said what it is: its document is what would tell.
     pub async fn missing_documents(&self, company_id: i64, filter: &MissingFilter) -> StoreResult<MissingReport> {
         let rows: Vec<MissingDocument> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-            "SELECT x.*, (SELECT COUNT(*) FROM documents d WHERE d.company_id = ?1 AND d.financial <> 'no'
-                            AND NOT EXISTS (SELECT 1 FROM document_links l WHERE l.document_id = d.id AND l.removed_at IS NULL)
-                            AND EXISTS (SELECT 1 FROM json_each(d.facts, '$.amounts') j WHERE j.value = x.amount_cents)) AS possible_documents
-             FROM (SELECT CASE p.status WHEN 'escalated' THEN 'escalated' ELSE 'waiting' END AS status, p.id AS proposal_id,
+            "SELECT x.* FROM (SELECT CASE p.status WHEN 'escalated' THEN 'escalated' ELSE 'waiting' END AS status, p.id AS proposal_id,
                           t.id AS bank_transaction_id, t.bank_account_id, json_extract(p.payload, '$.entry_date') AS date, json_extract(p.payload, '$.memo') AS memo,
                           (SELECT SUM(json_extract(j.value, '$.amount_cents')) {lines}) AS amount_cents,
                           (SELECT group_concat(DISTINCT a.name) {lines}) AS accounts, {BANK_WORDS} AS bank_description
@@ -157,8 +162,23 @@ impl Store {
                 words.iter().all(|w| haystack.contains(w))
             })
             .collect();
-        let (count, amount_cents) = (items.len() as i64, items.iter().map(|m| m.amount_cents).sum());
-        Ok(MissingReport { count, amount_cents, items: items.into_iter().take(filter.limit.unwrap_or(200).max(1).try_into().unwrap_or(usize::MAX)).collect() })
+        let (count, amount_cents, months) = (items.len() as i64, items.iter().map(|m| m.amount_cents).sum(), months(items.iter().map(|m| m.date.as_str())));
+        let limit = filter.limit.unwrap_or(200).max(1).try_into().unwrap_or(usize::MAX);
+        let mut items: Vec<MissingDocument> = items.into_iter().skip(filter.skip.max(0) as usize).take(limit).collect();
+        let printed: HashMap<i64, i64> = sqlx::query_as::<_, (i64, i64)>(
+            "SELECT j.value, COUNT(DISTINCT d.id) FROM documents d, json_each(d.facts, '$.amounts') j
+             WHERE d.company_id = ?1 AND d.financial <> 'no' AND NOT EXISTS (SELECT 1 FROM document_links l WHERE l.document_id = d.id AND l.removed_at IS NULL)
+             GROUP BY j.value",
+        )
+        .bind(company_id)
+        .fetch_all(&self.pool)
+        .await?
+        .into_iter()
+        .collect();
+        for item in &mut items {
+            item.possible_documents = printed.get(&item.amount_cents).copied().unwrap_or(0);
+        }
+        Ok(MissingReport { count, amount_cents, months, items })
     }
 
     /// Posted entries of a span of dates that have no document though their account calls for one, oldest first.

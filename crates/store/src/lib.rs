@@ -54,7 +54,7 @@ pub use ownerpaid::{OwnerPaidExpense, OwnerPaidSettings};
 pub use platforms::{AccountChoice, AlreadyBooked, OfferedAccount, OfferedOption, Payout, PlatformOffer, PlatformSetup, PlatformStatus, Platforms};
 pub use providers::{Billing, ProviderPatch, ProviderSetting};
 pub use position::{Position, PositionProblem};
-pub use intake::{DocumentCandidate, DocumentHit, DocumentSearch, IntakeOptions, IntakeOutcome, Rejection, MATCH_DAYS};
+pub use intake::{DocumentCandidate, DocumentHit, DocumentPage, DocumentSearch, IntakeOptions, IntakeOutcome, Rejection, MATCH_DAYS};
 pub use mailbox::{MailIgnore, Mailbox, MailboxCheck, MailboxMessage, NewMailbox};
 pub use missing::{AccountDocumentRule, MissingDocument, MissingFilter, MissingReport, UndocumentedEntry};
 pub use register::{AccountRegister, MonthCount, RegisterFilter, RegisterLine};
