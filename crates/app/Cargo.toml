@@ -6,7 +6,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
-skutrix-books-server = { version = "0.1.0-beta.6", path = "../server" }
+skutrix-books-server = { version = "0.1.0-beta.7", path = "../server" }
 anyhow = "1.0.105"
 rfd = { version = "0.18.0", features = ["common-controls-v6"] }
 serde = { version = "1.0.230", features = ["derive"] }
