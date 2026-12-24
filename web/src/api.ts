@@ -4,6 +4,8 @@ declare global {
   interface Window {
     /** Set by the desktop shell before the page loads. */
     __SKUTRIX_BOOKS__?: { apiBase: string; token: string }
+    /** Asked by the desktop app, see unsaved.ts. */
+    __SKUTRIX_BOOKS_UNSAVED__?: () => boolean
   }
 }
 

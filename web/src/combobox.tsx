@@ -1,9 +1,10 @@
 import * as Popover from '@radix-ui/react-popover'
 import { Command } from 'cmdk'
 import { Check, ChevronsUpDown, Search } from 'lucide-react'
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import type { Account } from './api'
 import { cx } from './ui'
+import { markChanged } from './unsaved'
 
 export type Option = { value: string; label: string; detail?: string; /** More words it can be found by. */ search?: string; /** Options with the same heading, next to each other, are listed under it. */ group?: string }
 
@@ -36,6 +37,7 @@ export function Combobox({ options, value, onPick, label, onType, placeholder, s
 }) {
   const [open, setOpen] = useState(false)
   const [typed, setTyped] = useState('')
+  const trigger = useRef<HTMLButtonElement>(null)
   const own = onType && typed.trim() && !options.some((o) => o.label.toLowerCase() === typed.trim().toLowerCase()) ? typed.trim() : null
   const chosen = options.find((o) => o.value === value)
   const groups: { heading?: string; options: Option[] }[] = []
@@ -44,16 +46,18 @@ export function Combobox({ options, value, onPick, label, onType, placeholder, s
     if (last && last.heading === o.group) last.options.push(o)
     else groups.push({ heading: o.group, options: [o] })
   }
+  const pick = (choose: () => void) => {
+    setOpen(false)
+    setTyped('')
+    if (value !== undefined) markChanged(trigger.current)
+    choose()
+  }
   const item = (o: Option) => (
     <Command.Item
       key={o.value}
       value={o.value}
       keywords={[o.label, o.detail ?? '', o.search ?? '']}
-      onSelect={() => {
-        setOpen(false)
-        setTyped('')
-        onPick(o.value)
-      }}
+      onSelect={() => pick(() => onPick(o.value))}
       className={itemClass}
     >
       <span className="min-w-0 flex-1">
@@ -75,6 +79,7 @@ export function Combobox({ options, value, onPick, label, onType, placeholder, s
     >
       <Popover.Trigger asChild>
         <button
+          ref={trigger}
           type="button"
           role="combobox"
           aria-expanded={open}
@@ -118,11 +123,7 @@ export function Combobox({ options, value, onPick, label, onType, placeholder, s
                 <Command.Item
                   value={`typed:${own}`}
                   keywords={[own]}
-                  onSelect={() => {
-                    setOpen(false)
-                    setTyped('')
-                    onType!(own)
-                  }}
+                  onSelect={() => pick(() => onType!(own))}
                   className={itemClass}
                 >
                   Use “{own}”

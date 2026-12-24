@@ -196,6 +196,8 @@ Codex has no single switch for "only these tools", so Skutrix Books builds the l
 
 An assistant in a chat, and the document fetching job, can also reach you in the window: `get_view` tells what page is open, `show_page` opens one, and `ask_owner` asks something with buttons and waits for the answer, or for you to decide a proposal or attach a document. Other jobs cannot, since they may run while nobody is there. None of these approve anything.
 
+Closing the window leaves the app in the tray, where jobs and connections go on. After a minute the window is let go, which frees most of the app's memory, and opens again on the same page. A window with something unsaved in it is kept as it is, and "Quit" then asks first. A question from an assistant opens the window; `show_page` and `get_view` answer that it is closed.
+
 The window hears of every committed change to the books over `/api/events` and updates itself, whoever made the change.
 
 ## Connect an agent

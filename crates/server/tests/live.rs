@@ -1,10 +1,12 @@
 //! The line between assistants and the app's window: changes, pages, and questions.
 
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use skutrix_books_core::{Actor, EntityType, Role, TaxBasis};
+use skutrix_books_server::folder::Shell;
 use skutrix_books_server::{start, Config, Running};
 use reqwest::{Client, Response, StatusCode};
 use serde_json::{json, Value};
@@ -57,10 +59,37 @@ impl Window {
     }
 }
 
+/// An app whose window is closed. Notes the pages it is called to.
+#[derive(Default)]
+struct ClosedApp(Mutex<Vec<Option<String>>>);
+
+impl Shell for ClosedApp {
+    fn choose_folder(&self, _: &str, _: Option<&Path>) -> Option<PathBuf> {
+        None
+    }
+    fn choose_file(&self, _: &str, _: &str) -> Option<PathBuf> {
+        None
+    }
+    fn open_other_books(&self) -> bool {
+        false
+    }
+    fn restart(&self) {}
+    fn reveal(&self, _: &Path) -> Result<(), String> {
+        Ok(())
+    }
+    fn call_owner(&self, page: Option<&str>) {
+        self.0.lock().unwrap().push(page.map(String::from));
+    }
+}
+
 impl World {
     async fn new() -> Arc<Self> {
+        Self::with(None).await
+    }
+
+    async fn with(shell: Option<Arc<dyn Shell>>) -> Arc<Self> {
         let dir = tempfile::tempdir().unwrap();
-        let config = Config { data_dir: dir.path().to_path_buf(), addr: SocketAddr::from(([127, 0, 0, 1], 0)), web_dir: None, run_harness: false, secrets: None, connectors: None, vendor_feeds: None, mail: None, clis: None, shell: None, releases: None };
+        let config = Config { data_dir: dir.path().to_path_buf(), addr: SocketAddr::from(([127, 0, 0, 1], 0)), web_dir: None, run_harness: false, secrets: None, connectors: None, vendor_feeds: None, mail: None, clis: None, shell, releases: None };
         let running = start(config).await.unwrap();
         let owner = running.store.authenticate(&running.ui_token).await.unwrap().unwrap();
         let company = running.store.create_company(&owner, "Acme Inc", EntityType::CCorp, TaxBasis::Cash).await.unwrap().id;
@@ -165,6 +194,34 @@ async fn the_window_hears_of_changes_and_opens_what_an_assistant_shows() {
     assert_eq!(w.api(&chat, "GET", "/events", Value::Null).await.0, StatusCode::FORBIDDEN);
     assert_eq!(w.api(&chat, "GET", "/questions", Value::Null).await.0, StatusCode::FORBIDDEN);
     assert_eq!(w.api(&chat, "POST", "/questions/1/answer", json!({ "answer": "Yes" })).await.0, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn a_question_opens_a_closed_window_and_a_page_to_show_does_not() {
+    let app = Arc::new(ClosedApp::default());
+    let w = World::with(Some(app.clone())).await;
+    let chat = w.token(Role::Interactive, "Claude").await;
+    for (tool, arguments) in [("show_page", json!({ "page": "home" })), ("get_view", json!({}))] {
+        let refused = w.call(&chat, tool, arguments).await;
+        assert!(refused.as_str().unwrap().contains("window is not open"), "{refused}");
+    }
+    assert!(app.0.lock().unwrap().is_empty());
+
+    let proposal = w.proposal(&chat).await;
+    let asked = {
+        let (w, chat, proposal) = (w.clone(), chat.clone(), proposal.clone());
+        tokio::spawn(async move { w.call(&chat, "ask_owner", json!({ "question": "Is this right?", "proposal_id": proposal })).await })
+    };
+    let question = w.open_question().await;
+    assert_eq!(*app.0.lock().unwrap(), [Some(format!("/review/{proposal}"))]);
+    w.ui("POST", &format!("/questions/{}/answer", question["id"]), json!({ "answer": "Yes" })).await;
+    assert_eq!(asked.await.unwrap(), json!({ "status": "answered", "answer": "Yes" }));
+
+    // A server without the app has no window to open.
+    let w = World::new().await;
+    let chat = w.token(Role::Interactive, "Claude").await;
+    let refused = w.call(&chat, "ask_owner", json!({ "question": "Anyone?" })).await;
+    assert!(refused.as_str().unwrap().contains("window is not open"), "{refused}");
 }
 
 #[tokio::test]

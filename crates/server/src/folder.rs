@@ -28,7 +28,8 @@ pub trait Shell: Send + Sync {
         None
     }
     /// Draws the owner's attention to the app: an assistant is waiting for them, who may be in another program.
-    fn call_owner(&self) {}
+    /// A window that is closed is opened, on `page` if it has to be made again.
+    fn call_owner(&self, _page: Option<&str>) {}
     /// Whether this copy can replace itself with a newer version. Otherwise the owner downloads it.
     fn can_update(&self) -> bool {
         false
