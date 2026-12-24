@@ -17,7 +17,14 @@
     "targets": "all",
     "publisher": "Skutrix Inc",
     "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.icns", "icons/icon.ico"],
-    "resources": ["LICENSES.zip"]
+    "resources": ["LICENSES.zip"],
+    "windows": {
+      "nsis": {
+        "installerIcon": "icons/icon.ico",
+        "uninstallerIcon": "icons/icon.ico",
+        "sidebarImage": "icons/installer-side.bmp"
+      }
+    }
   },
   "plugins": {
     "updater": { "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDVBQ0FEQkRDOTgwNEY1MkUKUldRdTlRU1kzTnZLV2hWT0FaVTNPWUJPTkhKYS9zdFJiZVhNNGdlandaenhTb0V2RlFFQmFYdjQK", "requireSignedVersion": true }
