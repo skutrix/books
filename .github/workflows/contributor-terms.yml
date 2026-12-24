@@ -1,0 +1,19 @@
+name: Contributor terms
+
+# Runs once the author ticks the box in the pull request's description that accepts the contributor terms. A bot need not.
+# `main` asks for a check named "Contributor terms". Until the box is ticked no check has that name, so GitHub shows it
+# as waiting and blocks the merge, without a failed run.
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize]
+
+permissions: {}
+
+jobs:
+  accepted:
+    # The name must change too: GitHub counts a skipped job as passed, and would allow the merge.
+    name: ${{ (github.event.pull_request.user.type == 'Bot' || contains(github.event.pull_request.body, '- [x] I accept the contributor terms')) && 'Contributor terms' || 'Waiting for the contributor terms' }}
+    if: github.event.pull_request.user.type == 'Bot' || contains(github.event.pull_request.body, '- [x] I accept the contributor terms')
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "Accepted in the description, or opened by a bot."
