@@ -258,13 +258,14 @@ export type FetchTargets = { downloads_folder: string; targets: { vendor: string
 export type DeletedDocument = { id: number; document_id: number; filename: string; note: string; deleted_by_label: string; deleted_at: string }
 
 export type MissingDocument = {
-  entry_id: number
-  seq: number
-  entry_date: string
+  status: 'uncategorized' | 'waiting' | 'escalated'
+  proposal_id: number | null
+  bank_transaction_id: number | null
+  bank_account_id: number | null
+  date: string
   memo: string
   amount_cents: number
   accounts: string
-  bank_transaction_id: number | null
   bank_description: string | null
   possible_documents: number
 }
@@ -272,8 +273,6 @@ export type MissingDocument = {
 export type MissingReport = { count: number; amount_cents: number; items: MissingDocument[] }
 
 export type DocumentRule = { id: number; code: string; name: string; type: string; needs_document: boolean; set_by_owner: boolean }
-
-export type Waiver = { id: number; entry_id: number; seq: number; entry_date: string; memo: string; note: string; waived_by_label: string; waived_at: string }
 
 export type DocumentInfo = {
   id: number
@@ -522,7 +521,7 @@ export type Vendor = {
   } | null
 }
 
-export type VendorPageData = Vendor & { history: { id: number; seq: number; entry_date: string; memo: string; accounts: string; amount_cents: number; documents: number; missing: boolean }[] }
+export type VendorPageData = Vendor & { history: { id: number; seq: number; entry_date: string; memo: string; accounts: string; amount_cents: number; documents: number }[] }
 
 /** Someone the books name often who is not in the vendor list. */
 export type VendorSuggestion = { name: string; names: string[]; website: string; instructions: string; account_id: number | null; entries: number; spent_cents: number }
@@ -632,6 +631,8 @@ export type Proposal = {
     subtype?: AccountSubtype
     source?: string
     entries?: { entry_date: string; memo?: string; lines: EntryLine[] }[]
+    /** The receipt of an expense that no bank line stands behind. */
+    document_id?: number
   } & Partial<StatementReading>
   rationale: string
   bank_transaction_id: number | null
@@ -642,6 +643,8 @@ export type Proposal = {
   proposed_at: string
   review_note: string | null
   result_entry_id: number | null
+  /** An expense whose invoice or receipt is not attached yet. Only the owner may post it so. */
+  waits_for_document: boolean
   /** The statement a reading is of. */
   document_id: number | null
   /** What the reviewer asks the owner, and the answers to pick from. */

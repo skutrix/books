@@ -1,9 +1,10 @@
 import { useMutation, useQuery } from '@tanstack/react-query'
-import { BookOpen, Check, CircleCheck, CircleX, FileText, Hourglass, Inbox, Send, TriangleAlert, X, type LucideIcon } from 'lucide-react'
+import { BookOpen, Check, CircleCheck, CircleX, FileText, FileX, Hourglass, Inbox, Send, TriangleAlert, X, type LucideIcon } from 'lucide-react'
 import { useState } from 'react'
 import { answers, OTHER_ACCOUNT, OWN_WORDS, QuestionForm } from '../answer'
 import { api, money, readLines, type Account, type Company, type Proposal, type ProposalDetail, type ProposalStatus } from '../api'
 import { kindLabel } from '../chart'
+import { Evidence } from '../evidence'
 import { count, day, period, when } from '../format'
 import { useRefresh } from '../refresh'
 import { go, useKept } from '../router'
@@ -25,6 +26,9 @@ const STATUS: Record<ProposalStatus, { label: string; tone: 'neutral' | 'good' |
   rejected: { label: 'Rejected', tone: 'bad', icon: CircleX },
   withdrawn: { label: 'Withdrawn', tone: 'neutral', icon: CircleX },
 }
+
+/** An expense that lacks its invoice or receipt is not with the reviewer yet. */
+const WAITS = { label: 'Waiting for its document', tone: 'neutral', icon: FileX } as const
 
 type Line = { account_id: number; amount_cents: number }
 type Accounts = Map<number, Account>
@@ -149,7 +153,7 @@ function Reading({ p }: { p: ProposalDetail }) {
   )
 }
 
-function Detail({ id, accounts, close, done }: { id: number; accounts: Accounts; close: () => void; done: () => void }) {
+function Detail({ company, id, accounts, close, done }: { company: Company; id: number; accounts: Accounts; close: () => void; done: () => void }) {
   const refresh = useRefresh()
   const notify = useNotify()
   const [note, setNote] = useState('')
@@ -171,7 +175,7 @@ function Detail({ id, accounts, close, done }: { id: number; accounts: Accounts;
         {detail.error ? <ErrorNote error={detail.error} /> : <Loading />}
       </SidePanel>
     )
-  const status = STATUS[p.status]
+  const status = p.waits_for_document && p.status === 'proposed' ? WAITS : STATUS[p.status]
   const line = p.bank_transaction
   const asked = p.status === 'escalated'
   const chart = [...accounts.values()]
@@ -210,8 +214,8 @@ function Detail({ id, accounts, close, done }: { id: number; accounts: Accounts;
                   {answer?.sendsBack ? 'Send answer' : reading ? 'Answer and import' : 'Answer and post'}
                 </Button>
               ) : (
-                <Button variant="primary" icon={Check} busy={act.isPending && act.variables.action === 'approve'} disabled={act.isPending} onClick={() => act.mutate({ action: 'approve' })}>
-                  {reading ? 'Approve and import' : 'Approve and post'}
+                <Button variant={p.waits_for_document ? undefined : 'primary'} icon={Check} busy={act.isPending && act.variables.action === 'approve'} disabled={act.isPending} onClick={() => act.mutate({ action: 'approve' })}>
+                  {reading ? 'Approve and import' : p.waits_for_document ? 'Post without a document' : 'Approve and post'}
                 </Button>
               )}
               <Button variant="danger" icon={X} busy={act.isPending && act.variables.action === 'reject'} disabled={act.isPending || !note.trim()} onClick={() => act.mutate({ action: 'reject' })}>
@@ -234,6 +238,7 @@ function Detail({ id, accounts, close, done }: { id: number; accounts: Accounts;
           </span>
         </div>
       )}
+      {p.waits_for_document && <Notice>This expense has no invoice or receipt yet. The reviewer posts it only once one is attached. You can post it without.</Notice>}
       {asked && <QuestionForm p={p} accounts={chart} options={options} picked={picked} pick={setPicked} other={other} setOther={setOther} />}
       {p.kind === 'journal_entry' && lines && (
         <div>
@@ -244,6 +249,16 @@ function Detail({ id, accounts, close, done }: { id: number; accounts: Accounts;
       {reading && <Reading p={p} />}
       {p.kind === 'journal_batch' && p.payload.entries && <Batch entries={p.payload.entries} accounts={accounts} />}
       {p.kind === 'account' && <p className="text-muted">{p.payload.type && kindLabel(p.payload.type, p.payload.subtype)}</p>}
+      {p.kind === 'journal_entry' && line && (p.status === 'proposed' || asked) && (
+        <Section title="Documents">
+          <Evidence companyId={company.id} target={{ bank_transaction_id: line.id }} />
+        </Section>
+      )}
+      {p.kind === 'journal_entry' && p.payload.document_id !== undefined && (
+        <Button icon={FileText} onClick={() => go(`/documents/${p.payload.document_id}`)}>
+          Open the receipt
+        </Button>
+      )}
       <Section title="Why">
         <Prose text={p.rationale} />
       </Section>
@@ -303,7 +318,7 @@ export function Review({ company, open }: { company: Company; open: number | nul
         tabs={FILTERS.map((f) => ({ id: f.id, label: f.label, count: f.id === 'escalated' ? (lists.escalated.data?.length ?? 0) + stuck.length : f.id === 'proposed' ? lists.proposed.data?.length : undefined }))}
       />
       <ErrorNote error={current.error ?? statements.error} />
-      {open !== null && <Detail key={open} id={open} accounts={accounts} close={() => show(null)} done={next} />}
+      {open !== null && <Detail key={open} company={company} id={open} accounts={accounts} close={() => show(null)} done={next} />}
       <div className="space-y-6">
         {status === 'escalated' && stuck.length > 0 && (
           <Section title="Statements that do not reconcile">
@@ -321,6 +336,7 @@ export function Review({ company, open }: { company: Company; open: number | nul
                   <Td>
                     <Two main={summary(p, accounts)} sub={p.status === 'escalated' ? (p.question ?? plainFirstLine(p.review_note ?? p.rationale)) : plainFirstLine(p.rationale)} />
                   </Td>
+                  <Td className="w-52 @max-3xl:hidden">{p.waits_for_document && <State {...WAITS} />}</Td>
                   <Td className="w-36 truncate text-muted @max-2xl:hidden">{when(p.proposed_at)}</Td>
                   <Td right className="w-28">
                     {cents !== null && money(cents)}

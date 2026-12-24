@@ -135,8 +135,6 @@ pub fn router() -> Router<App> {
         .route("/companies/{company}/mailboxes/{mailbox}/disconnect", post(mailbox_disconnect))
         .route("/companies/{company}/documents/rules", get(document_rules))
         .route("/companies/{company}/documents/rules/{account}", post(set_document_rule))
-        .route("/companies/{company}/documents/waivers", get(document_waivers).post(waive_document))
-        .route("/companies/{company}/documents/waivers/{entry}/remove", post(unwaive_document))
         .route("/companies/{company}/documents/{id}/candidates", get(document_candidates))
         .route("/companies/{company}/documents/{id}/review", post(review_document))
         .route("/companies/{company}/documents/{id}", get(get_document))
@@ -829,27 +827,6 @@ async fn set_document_rule(
     Json(body): Json<DocumentRuleBody>,
 ) -> ApiResult<Value> {
     ok(store.set_document_rule(&actor, company, account, body.needs_document).await?)
-}
-
-async fn document_waivers(State(store): State<App>, Path(company): Path<i64>) -> ApiResult<Value> {
-    ok(store.document_waivers(company).await?)
-}
-
-#[derive(Deserialize)]
-struct WaiveBody {
-    entry_id: i64,
-    #[serde(default)]
-    note: String,
-}
-
-async fn waive_document(State(store): State<App>, Extension(actor): Extension<Actor>, Path(company): Path<i64>, Json(body): Json<WaiveBody>) -> ApiResult<Value> {
-    store.waive_document(&actor, company, body.entry_id, &body.note).await?;
-    ok(store.document_waivers(company).await?)
-}
-
-async fn unwaive_document(State(store): State<App>, Extension(actor): Extension<Actor>, Path((company, entry)): Path<(i64, i64)>) -> ApiResult<Value> {
-    store.unwaive_document(&actor, company, entry).await?;
-    ok(store.document_waivers(company).await?)
 }
 
 async fn get_document(State(store): State<App>, Path((company, id)): Path<(i64, i64)>) -> ApiResult<Value> {

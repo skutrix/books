@@ -9,6 +9,8 @@ pub enum Action {
     Propose,
     /// Approve, reject, or escalate a proposal awaiting review.
     Review,
+    /// Post an entry that should have a document behind it and has none: whoever does answers for it.
+    PostWithoutDocument,
     /// Decide an escalated proposal.
     DecideEscalation,
     /// Start agent jobs and read their runs. Makers and reviewers may not:
@@ -31,7 +33,7 @@ pub fn allowed(role: Role, action: Action) -> bool {
         Read => true,
         Propose => matches!(role, Human | Maker | Interactive | System),
         Review => matches!(role, Human | Reviewer | System),
-        DecideEscalation => matches!(role, Human),
+        PostWithoutDocument | DecideEscalation => matches!(role, Human),
         RunJobs | IgnoreMail => matches!(role, Human | Interactive),
         Guide => matches!(role, Maker | Interactive),
         Administer => matches!(role, Human),
@@ -49,6 +51,7 @@ pub fn ensure(actor: &Actor, action: Action) -> CoreResult<()> {
                 Action::Read => "read",
                 Action::Propose => "propose changes",
                 Action::Review => "review proposals",
+                Action::PostWithoutDocument => "post an expense that has no invoice or receipt",
                 Action::DecideEscalation => "decide escalated proposals",
                 Action::RunJobs => "start or inspect agent jobs",
                 Action::Guide => "show or ask the owner something in the app",
@@ -123,6 +126,7 @@ mod tests {
         for role in Role::ALL {
             assert!(allowed(*role, Action::Read));
             assert_eq!(allowed(*role, Action::Administer), *role == Role::Human);
+            assert_eq!(allowed(*role, Action::PostWithoutDocument), *role == Role::Human);
         }
     }
 

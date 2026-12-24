@@ -11,7 +11,7 @@ use skutrix_books_core::{Actor, CoreError, DocumentKind, Role};
 use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use sqlx::FromRow;
+use sqlx::{FromRow, SqliteConnection};
 
 use crate::{not_found, now, Store, StoreError, StoreResult};
 
@@ -205,6 +205,33 @@ const LINKS: &str = "SELECT l.id, l.document_id, l.entry_id, l.bank_transaction_
 pub(crate) const ENTRY_EVIDENCE: &str = "(SELECT COUNT(DISTINCT dl.document_id) FROM document_links dl WHERE dl.removed_at IS NULL AND (dl.entry_id = {e}
         OR dl.bank_transaction_id IN (SELECT je.bank_transaction_id FROM journal_entries je WHERE je.id = {e} AND je.bank_transaction_id IS NOT NULL
                                       UNION SELECT bm.bank_transaction_id FROM bank_matches bm WHERE bm.entry_id = {e})))";
+
+/// How many documents support bank line `{t}`, whether attached to it or to an entry that books it.
+pub(crate) const LINE_EVIDENCE: &str = "(SELECT COUNT(DISTINCT dl.document_id) FROM document_links dl WHERE dl.removed_at IS NULL
+        AND (dl.bank_transaction_id = {t} OR dl.entry_id IN (SELECT je.id FROM journal_entries je WHERE je.bank_transaction_id = {t})))";
+
+/// Attaches a document to a record in the caller's transaction, and notes it in the document's history.
+pub(crate) async fn link_document(conn: &mut SqliteConnection, actor_id: i64, id: i64, target: EvidenceTarget, note: &str) -> StoreResult<()> {
+    let (entry_id, bank_transaction_id) = match target {
+        EvidenceTarget::Entry(entry) => (Some(entry), None),
+        EvidenceTarget::BankLine(line) => (None, Some(line)),
+    };
+    let inserted = sqlx::query("INSERT INTO document_links (document_id, entry_id, bank_transaction_id, note, linked_by, linked_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)")
+        .bind(id)
+        .bind(entry_id)
+        .bind(bank_transaction_id)
+        .bind(note)
+        .bind(actor_id)
+        .bind(now())
+        .execute(&mut *conn)
+        .await;
+    match inserted {
+        Ok(_) => {}
+        Err(sqlx::Error::Database(db)) if db.is_unique_violation() => return Err(StoreError::Conflict("this document is already attached to that record".into())),
+        Err(other) => return Err(other.into()),
+    }
+    document_event(conn, id, actor_id, "attached", note).await
+}
 
 fn day(date: Option<NaiveDate>) -> Option<String> {
     date.map(|d| d.format("%Y-%m-%d").to_string())
@@ -451,13 +478,9 @@ impl Store {
     pub async fn attach_document(&self, actor: &Actor, company_id: i64, id: i64, target: EvidenceTarget, note: &str) -> StoreResult<DocumentDetail> {
         ensure(actor, Action::Propose)?;
         self.document(company_id, id).await?;
-        let (entry_id, bank_transaction_id, owner): (Option<i64>, Option<i64>, Option<i64>) = match target {
-            EvidenceTarget::Entry(entry) => {
-                (Some(entry), None, sqlx::query_scalar("SELECT company_id FROM journal_entries WHERE id = ?1 AND posted = 1").bind(entry).fetch_optional(&self.pool).await?)
-            }
-            EvidenceTarget::BankLine(line) => {
-                (None, Some(line), sqlx::query_scalar("SELECT company_id FROM bank_transactions WHERE id = ?1").bind(line).fetch_optional(&self.pool).await?)
-            }
+        let owner: Option<i64> = match target {
+            EvidenceTarget::Entry(entry) => sqlx::query_scalar("SELECT company_id FROM journal_entries WHERE id = ?1 AND posted = 1").bind(entry).fetch_optional(&self.pool).await?,
+            EvidenceTarget::BankLine(line) => sqlx::query_scalar("SELECT company_id FROM bank_transactions WHERE id = ?1").bind(line).fetch_optional(&self.pool).await?,
         };
         if owner != Some(company_id) {
             return not_found(match target {
@@ -481,23 +504,7 @@ impl Store {
         {
             let _guard = self.write.lock().await;
             let mut tx = self.pool.begin().await?;
-            let inserted = sqlx::query("INSERT INTO document_links (document_id, entry_id, bank_transaction_id, note, linked_by, linked_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)")
-                .bind(id)
-                .bind(entry_id)
-                .bind(bank_transaction_id)
-                .bind(note.trim())
-                .bind(actor.token_id)
-                .bind(now())
-                .execute(&mut *tx)
-                .await;
-            match inserted {
-                Ok(_) => {}
-                Err(sqlx::Error::Database(db)) if db.is_unique_violation() => {
-                    return Err(StoreError::Conflict("this document is already attached to that record".into()))
-                }
-                Err(other) => return Err(other.into()),
-            }
-            document_event(&mut tx, id, actor.token_id, "attached", note.trim()).await?;
+            link_document(&mut tx, actor.token_id, id, target, note.trim()).await?;
             tx.commit().await?;
         }
         self.document(company_id, id).await

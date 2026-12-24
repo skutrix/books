@@ -465,7 +465,7 @@ const SHEETS: &[(&str, &str)] = &[
     ("Reconciliations", "Statement balances held against the books"),
     ("Documents", "Invoices, receipts and statements, with their files"),
     ("Attachments", "Which document supports which record: a row for each"),
-    ("Missing documents", "Entries without a document, and why where none is needed"),
+    ("Without a document", "Expenses with no document attached, and why where none is needed"),
     ("Approvals", "Why each entry was booked, who proposed it and who approved it"),
     ("Accounts", "Chart of accounts"),
     ("Banks and platforms", "Where the bank lines come from, and how platforms are booked"),
@@ -548,8 +548,8 @@ fn workbook(books: &BooksExport, files: &HashMap<i64, Result<String, String>>) -
     s.row(&[Text("Journal is intact"), Owned(chain)])?;
     let unposted = books.unposted_lines();
     s.row(&[Text("Bank lines not in the books"), if unposted == 0 { Text("None") } else { Owned(format!("{unposted}: see Bank lines")) }])?;
-    let missing = &books.missing;
-    s.row(&[Text("Entries without a document"), if missing.count == 0 { Text("None") } else { Owned(format!("{}, {} in all: see Missing documents", missing.count, cents(missing.amount_cents))) }])?;
+    let bare = &books.undocumented;
+    s.row(&[Text("Entries without a document"), if bare.is_empty() { Text("None") } else { Owned(format!("{}, {} in all: see Without a document", bare.len(), cents(bare.iter().map(|e| e.amount_cents).sum()))) }])?;
     let damaged = files.values().filter(|f| f.is_err()).count();
     if !files.is_empty() {
         s.row(&[Text("Files checked against fingerprints"), if damaged == 0 { Text("All match") } else { Owned(format!("{damaged} could not be included: see Documents")) }])?;
@@ -818,11 +818,11 @@ fn workbook(books: &BooksExport, files: &HashMap<i64, Result<String, String>>) -
     }
     s.table(names.len() as u16)?;
 
-    // Missing documents, and those the owner has said are not needed.
+    // Entries without a document, and those the owner has said need none.
     let names = ["Entry", "Date", "Memo", ">Amount", "Accounts", "Bank's description", "Not needed because"];
-    let mut s = Sheet::new(&mut book, &style, "Missing documents", &[7.0, 11.0, 50.0, 13.0, 34.0, 50.0, 40.0])?;
+    let mut s = Sheet::new(&mut book, &style, "Without a document", &[7.0, 11.0, 50.0, 13.0, 34.0, 50.0, 40.0])?;
     s.head(&names)?;
-    for m in books.missing.items.iter().rev() {
+    for m in &books.undocumented {
         s.row(&[places.entry(m.seq), Date(&m.entry_date), Text(&m.memo), Money(m.amount_cents), Text(&m.accounts), Text(m.bank_description.as_deref().unwrap_or("")), Empty])?;
     }
     for e in books.entries.iter().filter(|e| e.documents.is_empty()) {

@@ -56,7 +56,7 @@ pub use providers::{Billing, ProviderPatch, ProviderSetting};
 pub use position::{Position, PositionProblem};
 pub use intake::{DocumentCandidate, DocumentHit, DocumentSearch, IntakeOptions, IntakeOutcome, Rejection, MATCH_DAYS};
 pub use mailbox::{MailIgnore, Mailbox, MailboxCheck, MailboxMessage, NewMailbox};
-pub use missing::{AccountDocumentRule, MissingDocument, MissingFilter, MissingReport, Waiver};
+pub use missing::{AccountDocumentRule, MissingDocument, MissingFilter, MissingReport, UndocumentedEntry};
 pub use register::{AccountRegister, MonthCount, RegisterFilter, RegisterLine};
 pub use statements::{ReadingFacts, StatementOutcome};
 pub use stmtcheck::{StatementCheck, StatementFinding};

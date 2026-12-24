@@ -120,7 +120,7 @@ function useWaiting(company: Company): Record<string, { count: number; more?: bo
     review: { count: review, label: `${review} need your decision`, urgent: true },
     bank: { count: bank, more, label: `${more ? 'More than ' : ''}${count(bank, 'transaction')} without a category` },
     platforms: { count: platforms, label: `${count(platforms, 'line')} for you to decide` },
-    documents: { count: documents, label: `${count(documents, 'record')} without a document` },
+    documents: { count: documents, label: `${count(documents, 'payment')} waiting for a document` },
   }
 }
 

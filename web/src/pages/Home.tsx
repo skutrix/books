@@ -81,7 +81,7 @@ export function Home({ company }: { company: Company }) {
   const unread = (documents.data ?? []).filter((d) => d.state === 'unread').length
   const missingCount = missing.data?.count ?? 0
   const decide = escalated.data?.length ?? 0
-  const underReview = proposed.data?.length ?? 0
+  const underReview = (proposed.data ?? []).filter((p) => !p.waits_for_document).length
   const quiet = p !== undefined && p.problems.length === 0 && missingCount + needsLook + unread + decide + underReview === 0 && !backupFailed && !moved
 
   // Nothing has come in yet, so there is nothing to agree with.
@@ -185,7 +185,7 @@ export function Home({ company }: { company: Company }) {
               ))}
               {missingCount > 0 && (
                 <Todo icon={FileX} open={() => go('/documents/missing')}>
-                  {count(missingCount, 'record has', 'records have')} no document <span className="text-muted">· {money(missing.data!.amount_cents)}</span>
+                  {count(missingCount, 'payment waits', 'payments wait')} for a document <span className="text-muted">· {money(missing.data!.amount_cents)}</span>
                 </Todo>
               )}
               {needsLook > 0 && (

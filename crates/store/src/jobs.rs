@@ -197,7 +197,11 @@ impl Store {
                AND NOT EXISTS (SELECT 1 FROM bank_matches m WHERE m.bank_transaction_id = t.id)
                AND NOT EXISTS (SELECT 1 FROM bank_exclusions x WHERE x.bank_transaction_id = t.id)"
             }
-            JobKey::Review => "SELECT COUNT(*) FROM proposals WHERE company_id = ?1 AND status = 'proposed'",
+            // What only waits for its document is for the reviewer once that has arrived.
+            JobKey::Review => {
+                let sql = format!("SELECT COUNT(*) FROM proposals p WHERE p.company_id = ?1 AND p.status = 'proposed' AND NOT {}", crate::missing::waits_for_document());
+                return Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(sql)).bind(company_id).fetch_one(&self.pool).await?);
+            }
         };
         Ok(sqlx::query_scalar(sql).bind(company_id).fetch_one(&self.pool).await?)
     }

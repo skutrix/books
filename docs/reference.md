@@ -77,18 +77,30 @@ States: Matched, Waiting for a record, Unmatched, No charge, Needs a look, Filed
 
 **Search** (`search_documents`, and the Documents page) filters by words, date range, kind, state and an amount printed in the document. Words are looked up in a full-text index; when spelling differs, documents with similar spelling follow, marked as similar. The likeness measure compares letter sequences, so it finds misspellings and broken words but not synonyms. It sits behind an `Embedder` trait so that a language-model embedder can replace it.
 
-**Missing documents** lists posted entries that should have a document and have none, with the total. Not every record needs one: by default only expense accounts do, except those named for fees, interest, depreciation, payroll and the like; money that moved through a payment processor's feed is evidenced by that feed. The owner can change the rule per account and can mark a single entry as needing none, with a reason.
+**Missing documents** lists payments that are not posted yet, should have a document and have none, with the total. A document is looked for while a payment is open, because it helps to choose the category and is the proof. Money out of a bank or card account is listed even before it has a category.
+
+| The payment | Who may post it |
+|---|---|
+| Calls for no document (income, interest, fees, transfers, a platform's own lines) | The reviewer, as soon as it is categorized |
+| Calls for one, and it is attached | The reviewer |
+| Calls for one, and it is missing | Only the owner |
+
+The store refuses the reviewer, whatever the prompt says. Such a proposal is not counted as work for the `review` job until the document is attached, and attaching it posts nothing. A rule for an expense account sets the category, and the expense then waits in the same way. An expense the owner paid personally has no bank line, so its proposal names the receipt, which is attached when it is posted. Moving an expense to another account, a refund and a reversal need no document, nor does a batch of history brought over from another system.
+
+Once an entry is posted it is not listed and nothing is fetched for it: whoever posted it has said that it is fine as it is. A document can still be attached to it, and one that arrives later and matches is attached by the rules. The export lists posted expenses without a document, for whoever reads the books.
+
+Not every record needs one: by default only expense accounts do, except those named for fees, interest, depreciation, payroll and the like; money that moved through a payment processor's feed is evidenced by that feed. The owner can change the rule per account.
 
 The `documents` job sends an assistant to look at what the rules could not place: it can open a document (images are shown to it), describe it, attach it with a reason, or record that no record exists.
 
 **Fetching with the browser.** The `fetch` job collects missing documents from vendors' sites. It is started from the Missing tab ("Fetch from vendors") and only by the owner: never on a schedule, never by an agent.
 
 - The assistant is launched with Claude Code's Chrome integration (`--chrome`), so Chrome must be running with the Claude extension, signed in to each vendor beforehand. In the browser it may look, click and download; it cannot run scripts in a page or upload files, and its instructions forbid typing credentials, paying, changing settings and submitting forms. At a sign-in page it asks the owner in the app, who signs in and presses Ready or has the vendor skipped; an account-picker page listing a single signed-in account it may click itself.
-- `list_fetch_targets` gives it the entries without a document grouped by vendor, with where that vendor keeps its documents (`crates/core/src/fetchguide.rs`; add a vendor there).
+- `list_fetch_targets` gives it the payments without a document grouped by vendor, with where that vendor keeps its documents (`crates/core/src/fetchguide.rs`; add a vendor there).
 - The assistant has no access to files. What it downloads lands in the downloads folder (`%USERPROFILE%\Downloads`, or `SKUTRIX_BOOKS_DOWNLOADS`), and `collect_downloads` takes the files that arrived there during the run through the same intake as every document. Other files downloaded in that time are checked too and kept if financial.
 - A run can be stopped from the Missing tab or the Assistants page; so can any other job.
 
-Bank statements are not fetched yet: the job works from entries that lack a document.
+Bank statements are not fetched yet: the job works from payments that lack a document.
 
 Agent tools: `search_documents`, `list_document_candidates`, `review_document`, `view_document`, `match_documents`, `list_missing_documents`, `list_fetch_targets`, `collect_downloads`.
 
@@ -159,7 +171,7 @@ A vendor with a supported service can be connected so its invoices arrive on the
 The app runs two jobs itself, so the maker and the reviewer never share a session:
 
 - **categorize** (maker): proposes an account for each uncategorized bank line, and rules for recurring vendors.
-- **review** (reviewer): approves, rejects, or escalates each waiting proposal. An escalation asks the owner one question with answers to pick from. An answer posts the proposal, posts it to another account, or goes back to the agents in words.
+- **review** (reviewer): approves, rejects, or escalates each waiting proposal. An expense without its invoice or receipt is left until that is attached. An escalation asks the owner one question with answers to pick from. An answer posts the proposal, posts it to another account, or goes back to the agents in words.
 
 Each run launches the job's agent CLI (`claude -p` or `codex exec`) in an empty folder, connected to Skutrix Books with a token minted for that run and role. The CLI gets the Skutrix Books tools only: no shell, no file access, no other MCP servers. The token is revoked when the run ends, and a config file that held it is deleted. Runs go one at a time.
 

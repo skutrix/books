@@ -1,14 +1,15 @@
 import { keepPreviousData, useMutation, useQuery } from '@tanstack/react-query'
-import { Ban, CircleCheck, FileSearch, SearchX, Upload } from 'lucide-react'
+import { CircleCheck, CircleDashed, FileSearch, FileX, SearchX, TriangleAlert, Upload, type LucideIcon } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
-import { api, money, uploadDocument, type Company, type DocumentRule, type FetchTargets, type JobOverview, type MissingDocument, type MissingReport, type Waiver } from '../api'
+import { api, money, uploadDocument, type Company, type DocumentRule, type FetchTargets, type JobOverview, type MissingDocument, type MissingReport } from '../api'
 import { DOCUMENT_FILES } from '../evidence'
 import { day, when } from '../format'
 import { useRefresh } from '../refresh'
 import { pollEvery } from '../live'
-import { go, useKept } from '../router'
+import { NO_FILTER } from '../recordfilter'
+import { go, keep, useKept } from '../router'
 import { useNotify } from '../undo'
-import { Button, Empty, ErrorNote, Field, FilterBar, Fold, IconButton, Input, Loading, Notice, Prose, Row, Section, SidePanel, Table, Td, Th, Two } from '../ui'
+import { Button, Empty, ErrorNote, Field, FilterBar, Fold, IconButton, Input, Loading, Notice, Prose, Row, Section, SidePanel, State, Table, Td, Th, Two } from '../ui'
 
 /** Collecting missing documents from vendors' sites with the owner's own browser. */
 export function FetchPanel({ company, waiting, close }: { company: Company; waiting: number; close: () => void }) {
@@ -62,7 +63,7 @@ export function FetchPanel({ company, waiting, close }: { company: Company; wait
                   <span className="num text-muted">{t.entries.length} missing</span>
                 </div>
                 <div className="truncate text-xs text-muted" title={t.site}>
-                  {t.site || 'No known page; fetched only if the entry names the site'}
+                  {t.site || 'No known page; fetched only if the payment names the site'}
                 </div>
                 {t.vendor_id !== null ? (
                   <button type="button" className="block text-left text-muted hover:text-ink hover:underline" onClick={() => go(`/vendors/${t.vendor_id}`)}>
@@ -104,19 +105,16 @@ export function FetchPanel({ company, waiting, close }: { company: Company; wait
   )
 }
 
-/** Which accounts are expected to have documents, and the entries excused from it. */
+/** Which accounts are expected to have documents. */
 export function MissingRulesPanel({ company, close }: { company: Company; close: () => void }) {
   const refresh = useRefresh()
   const base = `/companies/${company.id}/documents`
   const rules = useQuery({ queryKey: ['document-rules', company.id], queryFn: () => api<DocumentRule[]>(`${base}/rules`) })
-  const waivers = useQuery({ queryKey: ['document-waivers', company.id], queryFn: () => api<Waiver[]>(`${base}/waivers`) })
   const setRule = useMutation({ mutationFn: (r: { account: number; needs: boolean | null }) => api(`${base}/rules/${r.account}`, { method: 'POST', body: { needs_document: r.needs } }), onSettled: refresh })
-  const unwaive = useMutation({ mutationFn: (entry: number) => api(`${base}/waivers/${entry}/remove`, { method: 'POST' }), onSettled: refresh })
-  const waived = waivers.data ?? []
   return (
     <SidePanel title="What needs a document" close={close}>
-      <ErrorNote error={rules.error ?? waivers.error ?? setRule.error ?? unwaive.error} />
-      <p className="text-muted">Records in ticked accounts should have one. Fees, interest and payroll start unticked, and money moved through Stripe is never listed.</p>
+      <ErrorNote error={rules.error ?? setRule.error} />
+      <p className="text-muted">Expenses in ticked accounts should have one, and the reviewer posts them only once it is attached. You can always post one without. Fees, interest and payroll start unticked, and money moved through Stripe is never listed.</p>
       <ul className="space-y-1.5">
         {(rules.data ?? [])
           .filter((a) => a.type === 'expense' || a.needs_document)
@@ -134,71 +132,23 @@ export function MissingRulesPanel({ company, close }: { company: Company; close:
             </li>
           ))}
       </ul>
-      {waived.length > 0 && (
-        <Section title="Marked as needing none">
-          <ul className="border-t border-line">
-            {waived.map((w) => (
-              <li key={w.id} className="flex items-start gap-3 border-b border-line py-2">
-                <div className="min-w-0 flex-1">
-                  <div className="truncate">{w.memo || `Entry #${w.seq}`}</div>
-                  <div className="text-xs text-muted">
-                    {day(w.entry_date)} · {w.note}
-                  </div>
-                </div>
-                <Button variant="ghost" disabled={unwaive.isPending} onClick={() => unwaive.mutate(w.entry_id)}>
-                  Undo
-                </Button>
-              </li>
-            ))}
-          </ul>
-        </Section>
-      )}
     </SidePanel>
   )
 }
 
-function WaivePanel({ company, entry, close }: { company: Company; entry: MissingDocument; close: () => void }) {
-  const refresh = useRefresh()
-  const notify = useNotify()
-  const [note, setNote] = useState('')
-  const base = `/companies/${company.id}/documents/waivers`
-  const waive = useMutation({
-    mutationFn: () => api(base, { method: 'POST', body: { entry_id: entry.entry_id, note } }),
-    onSuccess: () => {
-      notify(`Entry #${entry.seq} needs no document.`, () => api(`${base}/${entry.entry_id}/remove`, { method: 'POST' }).finally(refresh))
-      close()
-    },
-    onSettled: refresh,
-  })
-  return (
-    <SidePanel title="No document needed" subtitle={`Entry #${entry.seq} · ${day(entry.entry_date)} · ${money(entry.amount_cents)}`} close={close}>
-      <form
-        className="space-y-3"
-        onSubmit={(e) => {
-          e.preventDefault()
-          waive.mutate()
-        }}
-      >
-        <Field label="Why">
-          <Input value={note} onChange={(e) => setNote(e.target.value)} placeholder="The vendor issues no receipt" autoFocus />
-        </Field>
-        <ErrorNote error={waive.error} />
-        <Button variant="primary" type="submit" busy={waive.isPending} disabled={!note.trim()}>
-          Save
-        </Button>
-      </form>
-    </SidePanel>
-  )
+const STANDS: Record<MissingDocument['status'], { label: string; tone: 'neutral' | 'warn'; icon: LucideIcon }> = {
+  uncategorized: { label: 'No category yet', tone: 'neutral', icon: CircleDashed },
+  waiting: { label: 'Waiting for its document', tone: 'neutral', icon: FileX },
+  escalated: { label: 'Needs your decision', tone: 'warn', icon: TriangleAlert },
 }
 
-/** Entries that should have a document behind them and have none, with ways to supply one or to say none is needed. */
+/** Payments not posted yet that should have a document behind them and have none, with a way to supply one. */
 export function MissingList({ company, find }: { company: Company; find: (amountCents: number) => void }) {
   const refresh = useRefresh()
   const notify = useNotify()
   const fileInput = useRef<HTMLInputElement>(null)
   const [filter, setFilter] = useKept('missing.filter', { text: '', from: '', to: '' })
   const [attachTo, setAttachTo] = useState<number | null>(null)
-  const [waiving, setWaiving] = useState<MissingDocument | null>(null)
   const params = new URLSearchParams()
   if (filter.text.trim()) params.set('text', filter.text.trim())
   if (filter.from) params.set('from', filter.from)
@@ -210,9 +160,9 @@ export function MissingList({ company, find }: { company: Company; find: (amount
     placeholderData: keepPreviousData,
   })
   const attach = useMutation({
-    mutationFn: async ({ entry, files }: { entry: number; files: File[] }) => {
+    mutationFn: async ({ line, files }: { line: number; files: File[] }) => {
       const outcomes = []
-      for (const file of files) outcomes.push(await uploadDocument(company.id, file, { entry_id: entry }))
+      for (const file of files) outcomes.push(await uploadDocument(company.id, file, { bank_transaction_id: line }))
       return outcomes
     },
     onSuccess: (outcomes) => {
@@ -225,6 +175,12 @@ export function MissingList({ company, find }: { company: Company; find: (amount
       refresh()
     },
   })
+  // The proposal, where it can be posted; a payment without one, among its account's lines of that day.
+  const open = (m: MissingDocument) => {
+    if (m.proposal_id !== null) return go(`/review/${m.proposal_id}`)
+    keep(`bank.${m.bank_account_id}.filter`, { ...NO_FILTER, from: m.date, to: m.date })
+    go(`/bank/${m.bank_account_id}/review`)
+  }
   const report = missing.data
   const items = report?.items ?? []
   return (
@@ -238,10 +194,9 @@ export function MissingList({ company, find }: { company: Company; find: (amount
         className="hidden"
         onChange={(e) => {
           const files = Array.from(e.target.files ?? [])
-          if (files.length > 0 && attachTo !== null) attach.mutate({ entry: attachTo, files })
+          if (files.length > 0 && attachTo !== null) attach.mutate({ line: attachTo, files })
         }}
       />
-      {waiving && <WaivePanel key={waiving.entry_id} company={company} entry={waiving} close={() => setWaiving(null)} />}
       <FilterBar
         search={filter.text}
         onSearch={(text) => setFilter({ ...filter, text })}
@@ -264,7 +219,7 @@ export function MissingList({ company, find }: { company: Company; find: (amount
       {missing.isPending ? (
         <Loading />
       ) : items.length === 0 ? (
-        <Empty icon={query ? SearchX : CircleCheck}>{query ? 'Nothing is missing under this filter.' : 'Every record that needs a document has one.'}</Empty>
+        <Empty icon={query ? SearchX : CircleCheck}>{query ? 'Nothing is missing under this filter.' : 'Every payment that waits to be posted has the document it needs.'}</Empty>
       ) : (
         <Table
           head={
@@ -272,6 +227,7 @@ export function MissingList({ company, find }: { company: Company; find: (amount
               <Th className="w-26">Date</Th>
               <Th>Record</Th>
               <Th className="w-52 @max-3xl:hidden">Account</Th>
+              <Th className="w-52 @max-2xl:hidden">Status</Th>
               <Th right className="w-28">
                 Amount
               </Th>
@@ -282,32 +238,37 @@ export function MissingList({ company, find }: { company: Company; find: (amount
           }
         >
           {items.map((m) => (
-            <Row key={m.entry_id} open={() => go(`/journal/${m.entry_id}`)} selected={waiving?.entry_id === m.entry_id}>
-              <Td className="num text-muted">{day(m.entry_date)}</Td>
+            <Row key={m.proposal_id ? `p${m.proposal_id}` : m.bank_transaction_id} open={() => open(m)}>
+              <Td className="num text-muted">{day(m.date)}</Td>
               <Td>
-                <Two main={m.memo || `Entry #${m.seq}`} sub={m.bank_description && m.bank_description !== m.memo ? m.bank_description : undefined} />
+                <Two main={m.memo} sub={m.bank_description && m.bank_description !== m.memo ? m.bank_description : undefined} />
               </Td>
               <Td className="truncate text-muted @max-3xl:hidden" title={m.accounts}>
                 {m.accounts}
               </Td>
+              <Td className="@max-2xl:hidden">
+                <State {...STANDS[m.status]} />
+              </Td>
               <Td right>{money(m.amount_cents)}</Td>
               <Td right className="!py-1 whitespace-nowrap">
                 {m.possible_documents > 0 && <IconButton icon={FileSearch} label={`${m.possible_documents} kept with this amount`} className="text-accent" onClick={() => find(m.amount_cents)} />}
-                <IconButton
-                  icon={Upload}
-                  label="Attach a file"
-                  busy={attach.isPending && attachTo === m.entry_id}
-                  onClick={() => {
-                    setAttachTo(m.entry_id)
-                    fileInput.current?.click()
-                  }}
-                />
-                <IconButton icon={Ban} label="No document needed" onClick={() => setWaiving(m)} />
+                {m.bank_transaction_id !== null && (
+                  <IconButton
+                    icon={Upload}
+                    label="Attach a file"
+                    busy={attach.isPending && attachTo === m.bank_transaction_id}
+                    onClick={() => {
+                      setAttachTo(m.bank_transaction_id)
+                      fileInput.current?.click()
+                    }}
+                  />
+                )}
               </Td>
             </Row>
           ))}
         </Table>
       )}
+      {report && report.count > items.length && <p className="py-3 text-muted">The newest {items.length} of {report.count.toLocaleString()}. Search or filter to reach the rest.</p>}
     </>
   )
 }

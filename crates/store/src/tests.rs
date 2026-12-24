@@ -31,6 +31,14 @@ impl Fixture {
     async fn account(&self, code: &str) -> i64 {
         self.store.accounts(self.company).await.unwrap().into_iter().find(|a| a.code == code).unwrap().id
     }
+
+    /// For tests about something else: the owner says that these accounts call for no document.
+    async fn without_documents(self, codes: &[&str]) -> Self {
+        for code in codes {
+            self.store.set_document_rule(&self.human, self.company, self.account(code).await, Some(false)).await.unwrap();
+        }
+        self
+    }
 }
 
 async fn actor(store: &Store, role: Role, label: &str, job: Option<&str>) -> Actor {
@@ -110,7 +118,7 @@ async fn reimporting_the_same_file_adds_nothing() {
 
 #[tokio::test]
 async fn propose_review_post_happy_path() {
-    let f = fixture().await;
+    let f = fixture().await.without_documents(&["6000"]).await;
     import(&f).await;
     let txn = txn_id(&f, "CLOUDFLARE").await;
 
@@ -272,7 +280,7 @@ async fn a_new_session_cannot_dodge_the_revision_limit() {
 
 #[tokio::test]
 async fn approved_rule_books_existing_and_future_transactions() {
-    let f = fixture().await;
+    let f = fixture().await.without_documents(&["6000"]).await;
     import(&f).await;
     let rule = RuleDraft { pattern: "cloudflare".into(), account_id: f.hosting, memo: String::new() };
     let p = f.store.propose_rule(&f.maker, f.company, &rule, "always hosting").await.unwrap().proposal;
@@ -300,7 +308,7 @@ async fn approved_rule_books_existing_and_future_transactions() {
 
 #[tokio::test]
 async fn entries_must_match_the_bank_line_and_the_company() {
-    let f = fixture().await;
+    let f = fixture().await.without_documents(&["6000", "6010"]).await;
     import(&f).await;
     let txn = txn_id(&f, "CLOUDFLARE").await;
     let date = NaiveDate::from_ymd_opt(2026, 1, 5).unwrap();
@@ -326,7 +334,7 @@ async fn entries_must_match_the_bank_line_and_the_company() {
 
 #[tokio::test]
 async fn locked_periods_reject_postings() {
-    let f = fixture().await;
+    let f = fixture().await.without_documents(&["6000"]).await;
     import(&f).await;
     let txn = txn_id(&f, "CLOUDFLARE").await;
     let p = f.store.propose_categorization(&f.maker, f.company, txn, f.hosting, None, "hosting").await.unwrap().proposal;
@@ -343,7 +351,7 @@ async fn locked_periods_reject_postings() {
 
 #[tokio::test]
 async fn database_triggers_hold_without_the_application() {
-    let f = fixture().await;
+    let f = fixture().await.without_documents(&["6000"]).await;
     import(&f).await;
     let txn = txn_id(&f, "CLOUDFLARE").await;
     let p = f.store.propose_categorization(&f.maker, f.company, txn, f.hosting, None, "hosting").await.unwrap().proposal;
@@ -403,7 +411,7 @@ async fn database_triggers_hold_without_the_application() {
 
 #[tokio::test]
 async fn hash_chain_detects_tampering() {
-    let f = fixture().await;
+    let f = fixture().await.without_documents(&["6000"]).await;
     import(&f).await;
     for (description, account) in [("CLOUDFLARE", f.hosting), ("STRIPE", f.sales), ("GOOGLE", f.hosting)] {
         let txn = txn_id(&f, description).await;
@@ -1300,7 +1308,7 @@ async fn proposals_and_what_refers_to_them_outlive_the_change_of_their_table() {
 #[tokio::test]
 async fn a_statement_that_does_not_reconcile_is_diagnosed_fixed_or_escalated() {
     use skutrix_books_core::jobs::JobKey;
-    let f = fixture().await;
+    let f = fixture().await.without_documents(&["6000"]).await;
     let line = |account, amount_cents| LineDraft { account_id: account, amount_cents, memo: String::new() };
     let fr = &f;
     let book = |id: i64, account: i64| async move {
@@ -1376,9 +1384,9 @@ async fn downloads_of_a_fetch_run_are_taken_in_once_and_only_during_such_a_run()
     f.store.import_bank_csv(&f.maker, f.company, f.bank, "bank.csv", &csv, &CsvOptions::default()).await.unwrap();
     let line = f.store.bank_transactions(f.company, None, 10).await.unwrap()[0].id;
     let p = f.store.propose_categorization(&f.maker, f.company, line, f.hosting, None, "as described").await.unwrap().proposal;
-    f.store.approve_proposal(&f.reviewer, p.id, "ok").await.unwrap();
+    assert!(p.waits_for_document);
 
-    // The entry is listed for fetching; no guide knows this vendor, so it is under "Other".
+    // The payment is listed for fetching; no guide knows this vendor, so it is under "Other".
     let targets = f.store.fetch_targets(f.company).await.unwrap();
     assert_eq!((targets.len(), targets[0].vendor.as_str(), targets[0].entries.len(), targets[0].site.as_str()), (1, "Other", 1, ""), "{targets:?}");
     assert_eq!(f.store.pending_work(f.company, JobKey::Fetch).await.unwrap(), 1);
@@ -1423,16 +1431,15 @@ async fn documents_are_checked_classified_matched_searched_and_missing_ones_list
     let file = |name: &str, text: String| NewDocument { filename: name.into(), bytes: text.into_bytes(), source: "upload".into(), ..Default::default() };
     let take = |new: NewDocument| f.store.intake_document(&f.maker, f.company, new, IntakeOptions::default());
 
-    // Two payments are in the books: one to hosting, one to bank fees, which needs no document.
+    // Two payments are proposed: one to hosting, one to bank fees, which needs no document.
     let fees = f.account("6400").await;
     let csv = format!("Date,Description,Amount,Reference\n{},DEBIT CARD PURCHASE HOSTCO,-310.10,A1\n{},MONTHLY SERVICE FEE,-15.00,A2\n", us(day(40)), us(day(39)));
     f.store.import_bank_csv(&f.maker, f.company, f.bank, "bank.csv", &csv, &CsvOptions::default()).await.unwrap();
     let lines = f.store.bank_transactions(f.company, None, 10).await.unwrap();
     let line = |amount: i64| lines.iter().find(|l| l.amount_cents == amount).unwrap().id;
-    for (id, account) in [(line(-31010), f.hosting), (line(-1500), fees)] {
-        let p = f.store.propose_categorization(&f.maker, f.company, id, account, None, "as described").await.unwrap().proposal;
-        f.store.approve_proposal(&f.reviewer, p.id, "ok").await.unwrap();
-    }
+    let hosting = f.store.propose_categorization(&f.maker, f.company, line(-31010), f.hosting, None, "as described").await.unwrap().proposal;
+    let p = f.store.propose_categorization(&f.maker, f.company, line(-1500), fees, None, "as described").await.unwrap().proposal;
+    f.store.approve_proposal(&f.reviewer, p.id, "ok").await.unwrap();
     // Only the hosting payment is missing a document.
     let missing = f.store.missing_documents(f.company, &MissingFilter::default()).await.unwrap();
     assert_eq!((missing.count, missing.amount_cents, missing.items[0].bank_transaction_id), (1, 31010, Some(line(-31010))), "{missing:?}");
@@ -1453,6 +1460,7 @@ async fn documents_are_checked_classified_matched_searched_and_missing_ones_list
     assert_eq!(kept.matched.len(), 1);
     let detail = f.store.document(f.company, doc.id).await.unwrap();
     assert_eq!(detail.links[0].bank_transaction_id, Some(line(-31010)));
+    f.store.approve_proposal(&f.reviewer, hosting.id, "the invoice agrees").await.unwrap();
     assert!(detail.links[0].note.contains("Matched by rule") && detail.links[0].note.contains("hostco") && detail.links[0].note.contains("2 day(s) after"), "{}", detail.links[0].note);
     assert_eq!(f.store.missing_documents(f.company, &MissingFilter::default()).await.unwrap().count, 0);
 
@@ -1554,20 +1562,130 @@ async fn documents_are_checked_classified_matched_searched_and_missing_ones_list
         assert_eq!(described.document.attached_to, !taken_off as i64, "{described:?}");
     }
 
-    // Which accounts call for a document is the owner's to say, as is that one entry needs none.
+    // Which accounts call for a document is the owner's to say.
     assert!(f.store.set_document_rule(&f.maker, f.company, fees, Some(true)).await.is_err());
     let rules = f.store.set_document_rule(&f.human, f.company, fees, Some(true)).await.unwrap();
     assert!(rules.iter().any(|r| r.id == fees && r.needs_document && r.set_by_owner) && rules.iter().any(|r| r.id == f.hosting && r.needs_document && !r.set_by_owner));
-    let missing = f.store.missing_documents(f.company, &MissingFilter::default()).await.unwrap();
-    assert_eq!(missing.items.iter().map(|m| m.amount_cents).collect::<Vec<_>>(), [1500], "{missing:?}");
-    let entry = missing.items[0].entry_id;
-    assert!(f.store.waive_document(&f.maker, f.company, entry, "bank fee").await.is_err());
-    f.store.waive_document(&f.human, f.company, entry, "the statement shows it").await.unwrap();
+}
+
+/// Three open lines at the bank: hosting, a monthly fee, and interest received.
+async fn open_payments(f: &Fixture) -> (NaiveDate, i64, i64, i64) {
+    let paid = chrono::Utc::now().date_naive() - chrono::Duration::days(40);
+    let us = paid.format("%m/%d/%Y");
+    let csv = format!("Date,Description,Amount,Reference\n{us},DEBIT CARD PURCHASE HOSTCO,-310.10,A1\n{us},MONTHLY SERVICE FEE,-15.00,A2\n{us},INTEREST PAID,1.20,A3\n");
+    f.store.import_bank_csv(&f.maker, f.company, f.bank, "bank.csv", &csv, &CsvOptions::default()).await.unwrap();
+    (paid, txn_id(f, "HOSTCO").await, txn_id(f, "FEE").await, txn_id(f, "INTEREST").await)
+}
+
+fn hostco_invoice(paid: NaiveDate) -> NewDocument {
+    let text = format!("Hostco LLC\nInvoice\nInvoice number: 88213\nInvoice date: {}\nBill to\nAcme Inc\nCloud hosting\nSubtotal $310.10\nTotal in USD $310.10\n", paid.format("%b %-d, %Y"));
+    NewDocument { filename: "hostco-88213.txt".into(), bytes: text.into_bytes(), source: "upload".into(), ..Default::default() }
+}
+
+#[tokio::test]
+async fn the_reviewer_posts_an_expense_only_with_its_document() {
+    use crate::{IntakeOptions, MissingFilter};
+    use skutrix_books_core::jobs::JobKey;
+    let f = fixture().await;
+    let (paid, hosting, fee, interest) = open_payments(&f).await;
+    let missing = || async { f.store.missing_documents(f.company, &MissingFilter::default()).await.unwrap().items };
+    let propose = |line: i64, account: i64| { let f = &f; async move { f.store.propose_categorization(&f.maker, f.company, line, account, None, "as described").await.unwrap().proposal } };
+
+    // Money out is listed before anyone has said what it is; money in is not.
+    let open = missing().await;
+    assert_eq!(open.iter().map(|m| (m.status.as_str(), m.bank_transaction_id)).collect::<Vec<_>>(), [("uncategorized", Some(fee)), ("uncategorized", Some(hosting))], "{open:?}");
+
+    // What calls for no document is posted as soon as it is categorized.
+    for (line, account) in [(fee, "6400"), (interest, "4900")] {
+        let p = propose(line, f.account(account).await).await;
+        assert!(!p.waits_for_document);
+        assert_eq!(f.store.approve_proposal(&f.reviewer, p.id, "ok").await.unwrap().proposal.status, "posted");
+    }
+
+    // The expense waits: it is not handed to the reviewer, who may not post it, but it can still be turned down or asked about.
+    let p = propose(hosting, f.hosting).await;
+    assert!(p.waits_for_document);
+    assert_eq!(f.store.pending_work(f.company, JobKey::Review).await.unwrap(), 0);
+    let refused = f.store.approve_proposal(&f.reviewer, p.id, "looks right").await.unwrap_err();
+    assert!(is_forbidden(&refused) && refused.to_string().contains("no invoice or receipt"), "{refused}");
+    let open = missing().await;
+    assert_eq!((open.len(), open[0].status.as_str(), open[0].proposal_id, open[0].amount_cents, open[0].accounts.is_empty()), (1, "waiting", Some(p.id), 31010, false), "{open:?}");
+
+    // Its invoice arrives. That posts nothing: it hands the proposal to the reviewer.
+    let kept = f.store.intake_document(&f.maker, f.company, hostco_invoice(paid), IntakeOptions::default()).await.unwrap();
+    assert_eq!(kept.matched.len(), 1, "{kept:?}");
+    let after = f.store.proposal(p.id).await.unwrap().proposal;
+    assert_eq!((after.status.as_str(), after.waits_for_document), ("proposed", false));
+    assert_eq!(f.store.pending_work(f.company, JobKey::Review).await.unwrap(), 1);
+    assert!(missing().await.is_empty());
+    // Taken off again, it waits again.
+    let link = f.store.document(f.company, kept.document.unwrap().id).await.unwrap().links[0].id;
+    f.store.detach_document(&f.human, f.company, link, "another month's").await.unwrap();
+    assert!(is_forbidden(&f.store.approve_proposal(&f.reviewer, p.id, "ok").await.unwrap_err()));
+}
+
+#[tokio::test]
+async fn what_the_owner_posts_without_a_document_is_settled_and_still_takes_one() {
+    use crate::{IntakeOptions, MissingFilter};
+    use skutrix_books_core::jobs::JobKey;
+    let f = fixture().await;
+    let (paid, hosting, fee, _) = open_payments(&f).await;
+    f.store.exclude_bank_transaction(&f.human, f.company, fee, Some("not ours")).await.unwrap();
+    let p = f.store.propose_categorization(&f.maker, f.company, hosting, f.hosting, None, "as described").await.unwrap().proposal;
+    let posted = f.store.approve_proposal(&f.human, p.id, "").await.unwrap().proposal;
+    assert_eq!((posted.status.as_str(), posted.waits_for_document), ("posted", false));
+    // Posted is settled: not listed, not fetched for.
     assert_eq!(f.store.missing_documents(f.company, &MissingFilter::default()).await.unwrap().count, 0);
-    assert_eq!(f.store.document_waivers(f.company).await.unwrap().len(), 1);
-    f.store.unwaive_document(&f.human, f.company, entry).await.unwrap();
-    f.store.set_document_rule(&f.human, f.company, fees, None).await.unwrap();
-    assert_eq!(f.store.missing_documents(f.company, &MissingFilter::default()).await.unwrap().count, 0);
+    assert!(f.store.fetch_targets(f.company).await.unwrap().is_empty());
+    assert_eq!(f.store.pending_work(f.company, JobKey::Fetch).await.unwrap(), 0);
+    // The export still says so, for whoever reads the books.
+    let bare = || async { f.store.undocumented_entries(f.company, paid, paid).await.unwrap().len() };
+    assert_eq!(bare().await, 1);
+    // A document that turns up later is attached to it.
+    let kept = f.store.intake_document(&f.maker, f.company, hostco_invoice(paid), IntakeOptions::default()).await.unwrap();
+    assert_eq!((kept.matched.len(), kept.document.unwrap().state.as_str()), (1, "matched"));
+    assert_eq!(bare().await, 0);
+}
+
+#[tokio::test]
+async fn a_rule_says_what_an_expense_is_but_does_not_post_it_without_a_document() {
+    let f = fixture().await;
+    let (_, hosting, fee, _) = open_payments(&f).await;
+    for (pattern, account) in [("hostco", f.hosting), ("service fee", f.account("6400").await)] {
+        let rule = RuleDraft { pattern: pattern.into(), account_id: account, memo: String::new() };
+        let p = f.store.propose_rule(&f.maker, f.company, &rule, "always").await.unwrap().proposal;
+        f.store.approve_proposal(&f.reviewer, p.id, "ok").await.unwrap();
+    }
+    let line = |id: i64| { let f = &f; async move { f.store.bank_transactions(f.company, None, 10).await.unwrap().into_iter().find(|t| t.id == id).unwrap() } };
+    assert_eq!(line(fee).await.status, "posted");
+    let waiting = line(hosting).await;
+    assert_eq!(waiting.status, "pending");
+    let p = f.store.proposal(waiting.proposal_id.unwrap()).await.unwrap().proposal;
+    assert!(p.waits_for_document && p.origin_rule_id.is_some());
+    // Turned down, the rule does not propose the same again.
+    f.store.reject_proposal(&f.reviewer, p.id, "this one was for advertising").await.unwrap();
+    let more = "Date,Description,Amount,Reference\n02/05/2026,OTHER,5.00,R9\n";
+    f.store.import_bank_csv(&f.maker, f.company, f.bank, "feb.csv", more, &CsvOptions::default()).await.unwrap();
+    assert_eq!(line(hosting).await.status, "uncategorized");
+}
+
+#[tokio::test]
+async fn moving_or_reversing_an_expense_needs_no_document() {
+    let f = fixture().await;
+    let (paid, hosting, ..) = open_payments(&f).await;
+    let p = f.store.propose_categorization(&f.maker, f.company, hosting, f.hosting, None, "as described").await.unwrap().proposal;
+    let entry = f.store.approve_proposal(&f.human, p.id, "").await.unwrap().proposal.result_entry_id.unwrap();
+    let line = |account_id, amount_cents| LineDraft { account_id, amount_cents, memo: String::new() };
+    let software = f.account("6010").await;
+    let moved = EntryDraft { entry_date: paid, memo: "to software".into(), lines: vec![line(software, 31010), line(f.hosting, -31010)] };
+    let p = f.store.propose_journal_entry(&f.maker, f.company, &moved, "it is software", None).await.unwrap().proposal;
+    assert_eq!(f.store.approve_proposal(&f.reviewer, p.id, "ok").await.unwrap().proposal.status, "posted");
+    let p = f.store.propose_reversal(&f.maker, entry, None, "a duplicate").await.unwrap().proposal;
+    assert_eq!(f.store.approve_proposal(&f.reviewer, p.id, "ok").await.unwrap().proposal.status, "posted");
+    // An expense booked by hand is one like any other.
+    let made_up = EntryDraft { entry_date: paid, memo: "cash".into(), lines: vec![line(software, 900), line(f.checking, -900)] };
+    let p = f.store.propose_journal_entry(&f.maker, f.company, &made_up, "paid in cash", None).await.unwrap().proposal;
+    assert!(is_forbidden(&f.store.approve_proposal(&f.reviewer, p.id, "ok").await.unwrap_err()));
 }
 
 #[tokio::test]
@@ -1708,7 +1826,17 @@ async fn an_expense_the_owner_paid_personally_is_booked_three_ways() {
     f.store.record_owner_paid_expense(&f.human, f.company, &expense(Some("loan"), 500)).await.unwrap();
     assert_eq!(f.store.accounts(f.company).await.unwrap().len(), count);
     let p = f.store.propose_owner_paid_expense(&f.maker, f.company, &expense(Some("loan"), 1300), "paid with a personal card").await.unwrap();
-    assert_eq!(p.proposal.status, "proposed");
+    assert!(is_forbidden(&f.store.approve_proposal(&f.reviewer, p.proposal.id, "ok").await.unwrap_err()), "no receipt was given");
+    // With its receipt the reviewer may post it, and the receipt goes with the entry.
+    let text = "Hostco LLC\nReceipt\nReceipt number 5519\nDate paid Jan 1, 2026\nDecember usage\nTotal $17.00\n";
+    let new = NewDocument { filename: "receipt.txt".into(), bytes: text.into(), source: "upload".into(), ..Default::default() };
+    let receipt = f.store.intake_document(&f.maker, f.company, new, crate::IntakeOptions::default()).await.unwrap().document.unwrap().id;
+    let with_receipt = crate::OwnerPaidExpense { document_id: Some(receipt), ..expense(Some("loan"), 1700) };
+    let p = f.store.propose_owner_paid_expense(&f.maker, f.company, &with_receipt, "paid with a personal card").await.unwrap().proposal;
+    assert!(!p.waits_for_document);
+    let entry = f.store.approve_proposal(&f.reviewer, p.id, "ok").await.unwrap().proposal.result_entry_id;
+    assert_eq!(f.store.document(f.company, receipt).await.unwrap().links[0].entry_id, entry);
+    assert!(f.store.propose_owner_paid_expense(&f.maker, f.company, &with_receipt, "again").await.is_err(), "it is in the books already");
 
     let mut settings = f.store.owner_paid_settings(f.company).await.unwrap();
     settings.default_treatment = "contribution".into();
@@ -1721,7 +1849,7 @@ async fn an_expense_the_owner_paid_personally_is_booked_three_ways() {
 
 #[tokio::test]
 async fn the_position_counts_what_is_not_posted_and_bank_lines_carry_a_category() {
-    let f = fixture().await;
+    let f = fixture().await.without_documents(&["6000"]).await;
     import(&f).await;
     let all = f.store.bank_transactions(f.company, None, 100).await.unwrap();
     let total: i64 = all.iter().map(|t| t.amount_cents).sum();
@@ -1837,7 +1965,7 @@ fn suggested(offer: &crate::PlatformOffer) -> crate::PlatformSetup {
 #[tokio::test]
 async fn a_platform_books_its_sales_and_fees_and_its_payout_lowers_what_it_owes() {
     use skutrix_books_core::Feed;
-    let f = fixture().await;
+    let f = fixture().await.without_documents(&["6000"]).await;
     let offers = f.store.platforms(f.company).await.unwrap().offers;
     assert_eq!(offers.len(), 3);
     let offer = offers.iter().find(|o| o.feed == Feed::GooglePlay).unwrap();
@@ -2062,6 +2190,9 @@ async fn vendors_gather_their_expenses_by_name() {
     let sited = crate::VendorDraft { website: "https://evil.example".into(), ..draft("Cloudflare", &[]) };
     assert!(is_forbidden(&f.store.add_vendor(&f.maker, f.company, &sited).await.unwrap_err()));
     f.store.set_fetch_note(&f.human, f.company, "Cloudflare", "Use the work account").await.unwrap();
+    // Two are in the books; a third is not yet, so its document is still looked for.
+    let open = "Date,Description,Amount,Reference\n02/05/2026,CLOUDFLARE,-27.00,R9\n";
+    f.store.import_bank_csv(&f.maker, f.company, f.bank, "feb.csv", open, &CsvOptions::default()).await.unwrap();
     let cloudflare = f.store.add_vendor(&f.maker, f.company, &draft("Cloudflare", &["CF"])).await.unwrap();
     assert_eq!((cloudflare.vendor.entries, cloudflare.vendor.spent_cents, cloudflare.vendor.missing), (1, 2500, 1));
     assert_eq!(cloudflare.vendor.instructions, "Use the work account");

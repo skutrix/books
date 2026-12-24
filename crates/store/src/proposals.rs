@@ -2,7 +2,7 @@
 //! rule set except by a proposal being approved here.
 
 use skutrix_books_core::ledger::{AccountDraft, BatchDraft, EntryDraft, LineDraft};
-use skutrix_books_core::policy::{ensure, ensure_can_review, rejection_outcome, Action, Proposer};
+use skutrix_books_core::policy::{allowed, ensure, ensure_can_review, rejection_outcome, Action, Proposer};
 use skutrix_books_core::question::{Choice, Question};
 use skutrix_books_core::rules::RuleDraft;
 use skutrix_books_core::statements::StatementReading;
@@ -11,15 +11,19 @@ use chrono::NaiveDate;
 use sqlx::SqliteConnection;
 
 use crate::bank::apply_rules;
+use crate::documents::{link_document, EvidenceTarget, LINE_EVIDENCE};
 use crate::journal::{post_entry, post_entry_reversing};
+use crate::missing::{proposal_waits, waits_for_document};
 use crate::{not_found, now, Proposal, ProposalDetail, ProposalEvent, Store, StoreError, StoreResult};
 
-const PROPOSALS_SQL: &str = "SELECT p.*, t.label AS proposed_by_label, t.role AS proposed_by_role
-     FROM proposals p JOIN api_tokens t ON t.id = p.proposed_by
-     WHERE p.company_id = ?1 AND (?2 IS NULL OR p.status = ?2) ORDER BY p.id DESC LIMIT ?3";
-
-const PROPOSAL_SQL: &str = "SELECT p.*, t.label AS proposed_by_label, t.role AS proposed_by_role
-     FROM proposals p JOIN api_tokens t ON t.id = p.proposed_by WHERE p.id = ?1";
+/// Proposals `p` as they are listed. What follows narrows them down.
+fn proposals_sql(narrow: &str) -> sqlx::AssertSqlSafe<String> {
+    sqlx::AssertSqlSafe(format!(
+        "SELECT p.*, {} AS waits_for_document, t.label AS proposed_by_label, t.role AS proposed_by_role
+         FROM proposals p JOIN api_tokens t ON t.id = p.proposed_by WHERE {narrow}",
+        waits_for_document()
+    ))
+}
 
 fn bad<T>(msg: impl Into<String>) -> StoreResult<T> {
     Err(StoreError::Core(CoreError::Invalid(msg.into())))
@@ -78,6 +82,9 @@ async fn validate_payload(
             }
             if let Some(target) = reversal_target(payload) {
                 ensure_reversible(conn, company_id, target, &draft).await?;
+            }
+            if let Some(document_id) = receipt_of(payload) {
+                ensure_receipt(conn, company_id, document_id, bank_transaction_id).await?;
             }
             if let Some(txn_id) = bank_transaction_id {
                 let row: Option<(i64, i64, i64)> = sqlx::query_as(
@@ -158,13 +165,7 @@ async fn ensure_evidence(conn: &mut SqliteConnection, actor: &Actor, bank_transa
     if matches!(actor.role, Role::Human | Role::System) || !skutrix_books_core::claims::claims_attachment(text) {
         return Ok(());
     }
-    let attached: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM document_links dl WHERE dl.removed_at IS NULL
-            AND (dl.bank_transaction_id = ?1 OR dl.entry_id IN (SELECT id FROM journal_entries WHERE bank_transaction_id = ?1))",
-    )
-    .bind(line)
-    .fetch_one(conn)
-    .await?;
+    let attached: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT {}", LINE_EVIDENCE.replace("{t}", "?1")))).bind(line).fetch_one(conn).await?;
     if attached > 0 {
         return Ok(());
     }
@@ -327,6 +328,29 @@ async fn change_category(conn: &mut SqliteConnection, p: &mut Loaded, account_id
 /// The entry a journal-entry proposal cancels, if it is a reversal.
 fn reversal_target(payload: &serde_json::Value) -> Option<i64> {
     payload.get("reverses_entry_id").and_then(|v| v.as_i64())
+}
+
+/// The document an entry without a bank line is proposed from. It is attached to the entry when that is posted.
+fn receipt_of(payload: &serde_json::Value) -> Option<i64> {
+    payload.get("document_id").and_then(|v| v.as_i64())
+}
+
+async fn ensure_receipt(conn: &mut SqliteConnection, company_id: i64, document_id: i64, bank_transaction_id: Option<i64>) -> StoreResult<()> {
+    if bank_transaction_id.is_some() {
+        return bad("attach the document to the bank line with attach_document instead of naming it in the entry");
+    }
+    let attached: Option<i64> = sqlx::query_scalar(
+        "SELECT (SELECT COUNT(*) FROM document_links l WHERE l.document_id = d.id AND l.removed_at IS NULL) FROM documents d WHERE d.id = ?1 AND d.company_id = ?2",
+    )
+    .bind(document_id)
+    .bind(company_id)
+    .fetch_optional(conn)
+    .await?;
+    match attached {
+        None => not_found(format!("document {document_id}")),
+        Some(0) => Ok(()),
+        Some(_) => bad("this document already supports a record, so the expense is in the books already"),
+    }
 }
 
 /// A reversal must mirror a posted entry of this company exactly, and an entry can be reversed once.
@@ -586,12 +610,22 @@ impl Store {
             // The books may have changed since the proposal was made.
             validate_payload(&mut tx, p.company_id, p.kind, &p.payload, p.bank_transaction_id).await?;
             ensure_evidence(&mut tx, actor, p.bank_transaction_id, note).await?;
+            if !allowed(actor.role, Action::PostWithoutDocument) && proposal_waits(&mut tx, id).await? {
+                return Err(CoreError::Forbidden(
+                    "this expense has no invoice or receipt yet, and only the owner may post it without one. Leave it as it is: it is listed among the missing documents, and comes back for review once its document is attached".into(),
+                )
+                .into());
+            }
             match p.kind {
                 ProposalKind::JournalEntry => {
                     let reverses = reversal_target(&p.payload);
+                    let receipt = receipt_of(&p.payload);
                     let draft: EntryDraft = serde_json::from_value(p.payload).map_err(|e| CoreError::Invalid(e.to_string()))?;
                     let entry_id = post_entry_reversing(&mut tx, p.company_id, &draft, Some(id), p.bank_transaction_id, reverses, actor.token_id).await?;
                     mark_posted(&mut tx, id, actor.token_id, note, Some(entry_id), None).await?;
+                    if let Some(document_id) = receipt {
+                        link_document(&mut tx, p.proposer.token_id, document_id, EvidenceTarget::Entry(entry_id), "The document this entry was proposed from.").await?;
+                    }
                     // The new entry may be the other side of a line already imported from another account.
                     crate::reconcile::auto_match_company(&mut tx, p.company_id).await?;
                 }
@@ -763,7 +797,7 @@ impl Store {
     }
 
     pub async fn proposals(&self, company_id: i64, status: Option<ProposalStatus>, limit: i64) -> StoreResult<Vec<Proposal>> {
-        Ok(sqlx::query_as(PROPOSALS_SQL)
+        Ok(sqlx::query_as(proposals_sql("p.company_id = ?1 AND (?2 IS NULL OR p.status = ?2) ORDER BY p.id DESC LIMIT ?3"))
             .bind(company_id)
             .bind(status.map(|s| s.as_str()))
             .bind(limit)
@@ -772,7 +806,7 @@ impl Store {
     }
 
     pub async fn proposal(&self, id: i64) -> StoreResult<ProposalDetail> {
-        let proposal: Option<Proposal> = sqlx::query_as(PROPOSAL_SQL).bind(id).fetch_optional(&self.pool).await?;
+        let proposal: Option<Proposal> = sqlx::query_as(proposals_sql("p.id = ?1")).bind(id).fetch_optional(&self.pool).await?;
         let Some(proposal) = proposal else { return not_found(format!("proposal {id}")) };
         let events: Vec<ProposalEvent> = sqlx::query_as(
             "SELECT e.id, e.at, e.actor_id, t.label AS actor_label, t.role AS actor_role, e.action, e.note

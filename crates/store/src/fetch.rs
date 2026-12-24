@@ -20,7 +20,7 @@ use crate::{Store, StoreError, StoreResult};
 /// The most files taken from the downloads folder in one call.
 const MAX_COLLECTED: usize = 60;
 
-/// One vendor's entries that lack a document, with where its documents are kept.
+/// One vendor's payments that lack a document, with where its documents are kept.
 #[derive(Debug, Clone, Serialize)]
 pub struct FetchTarget {
     pub vendor: String,
@@ -53,20 +53,20 @@ impl Store {
         PathBuf::from(home).join("Downloads")
     }
 
-    /// Entries that lack a document, grouped by the vendor whose site would have it. Entries no guide covers come last.
+    /// Payments that are not posted and lack a document, grouped by the vendor whose site would have it. Those no guide covers come last.
     pub async fn fetch_targets(&self, company_id: i64) -> StoreResult<Vec<FetchTarget>> {
         let missing = self.missing_documents(company_id, &MissingFilter { limit: Some(2000), ..Default::default() }).await?;
         let mut targets: Vec<FetchTarget> = Vec::new();
         let mut other = Vec::new();
-        let vendor_of = self.vendors_by_entry(company_id).await?;
+        let vendor_of = self.vendors_of_missing(company_id, &missing.items).await?;
         let vendors: Vec<(i64, String, String, String, bool)> = sqlx::query_as(
             "SELECT v.id, v.name, v.website, v.instructions, EXISTS (SELECT 1 FROM vendor_connections c WHERE c.vendor_id = v.id AND c.last_error IS NULL) FROM vendors v WHERE v.company_id = ?1",
         )
         .bind(company_id)
         .fetch_all(&self.pool)
         .await?;
-        for entry in missing.items {
-            if let Some((id, name, website, instructions, connected)) = vendor_of.get(&entry.entry_id).and_then(|id| vendors.iter().find(|v| v.0 == *id)) {
+        for (entry, vendor) in missing.items.into_iter().zip(vendor_of) {
+            if let Some((id, name, website, instructions, connected)) = vendor.and_then(|id| vendors.iter().find(|v| v.0 == id)) {
                 match targets.iter_mut().find(|t| t.vendor_id == Some(*id)) {
                     Some(target) => target.entries.push(entry),
                     None => {

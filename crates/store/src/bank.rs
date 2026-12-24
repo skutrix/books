@@ -92,7 +92,8 @@ async fn open_lines(conn: &mut sqlx::SqliteConnection, bank_account_id: i64) -> 
         .await?)
 }
 
-/// Books every uncategorized bank transaction that an active rule matches.
+/// Books every uncategorized bank transaction that an active rule matches. An expense that still lacks its document is
+/// only proposed. A line whose rule was turned down once is left for someone to categorize.
 /// Returns how many entries were posted. Runs inside the caller's transaction.
 /// Lines of a payment platform that has been set up follow the accounts chosen for it, not the rules.
 pub(crate) async fn apply_rules(conn: &mut SqliteConnection, company_id: i64) -> StoreResult<i64> {
@@ -116,6 +117,7 @@ pub(crate) async fn apply_rules(conn: &mut SqliteConnection, company_id: i64) ->
                AND NOT EXISTS (SELECT 1 FROM bank_matches m WHERE m.bank_transaction_id = t.id)
                AND NOT EXISTS (SELECT 1 FROM bank_exclusions x WHERE x.bank_transaction_id = t.id)
                AND NOT EXISTS (SELECT 1 FROM platform_settings s WHERE s.bank_account_id = t.bank_account_id)
+               AND NOT EXISTS (SELECT 1 FROM proposals p WHERE p.bank_transaction_id = t.id AND p.origin_rule_id IS NOT NULL AND p.status IN ('rejected','withdrawn'))
          ORDER BY t.posted_date, t.id",
     )
     .bind(company_id)
@@ -137,6 +139,10 @@ pub(crate) async fn apply_rules(conn: &mut SqliteConnection, company_id: i64) ->
         let rationale = format!("Matched rule #{rule_id} \"{pattern}\"");
         let proposal_id =
             insert_proposal(conn, company_id, ProposalKind::JournalEntry, &payload, &rationale, Some(txn_id), Some(*rule_id), SYSTEM_TOKEN_ID).await?;
+        // The rule says what it is. An expense then waits for its document like any other.
+        if crate::missing::proposal_waits(conn, proposal_id).await? {
+            continue;
+        }
         let entry_id = post_entry(conn, company_id, &draft, Some(proposal_id), Some(txn_id), SYSTEM_TOKEN_ID).await?;
         mark_posted(conn, proposal_id, SYSTEM_TOKEN_ID, "auto-posted by rule", Some(entry_id), None).await?;
         posted += 1;
