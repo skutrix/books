@@ -102,23 +102,25 @@ function usePlatformIds(company: Company): Set<number> {
 }
 
 /** What waits for the owner in each part of the app. The same questions the pages ask, so the answers are shared. */
-function useWaiting(company: Company): Record<string, { count: number; label: string; urgent?: boolean }> {
+function useWaiting(company: Company): Record<string, { count: number; more?: boolean; label: string; urgent?: boolean }> {
   const base = `/companies/${company.id}`
   const escalated = useQuery({ queryKey: ['proposals', company.id, 'escalated'], queryFn: () => api<Proposal[]>(`${base}/proposals?status=escalated&limit=1000`) })
   const statements = useQuery({ queryKey: ['statements', company.id, 'status=escalated'], queryFn: () => api<unknown[]>(`${base}/statements?status=escalated`) })
   const uncategorized = useQuery({ queryKey: ['bank-transactions', company.id, 'uncategorized'], queryFn: () => api<BankTransaction[]>(`${base}/bank-transactions?status=uncategorized&limit=1000`) })
-  const missing = useQuery({ queryKey: ['missing-documents', company.id, ''], queryFn: () => api<MissingReport>(`${base}/documents/missing?`) })
+  const missing = useQuery({ queryKey: ['missing-documents', company.id, ''], queryFn: () => api<MissingReport>(`${base}/documents/missing?limit=1`) })
   const review = (escalated.data?.length ?? 0) + (statements.data?.length ?? 0)
   const isPlatform = usePlatformIds(company)
   const platformList = useQuery({ queryKey: ['platforms', company.id], queryFn: () => api<PlatformList>(`${base}/platforms`) })
   const platforms = (platformList.data?.platforms ?? []).reduce((sum, p) => sum + p.open_lines, 0)
   const bank = (uncategorized.data ?? []).filter((t) => !isPlatform.has(t.bank_account_id)).length
+  // Only the newest are asked for.
+  const more = (uncategorized.data ?? []).length >= 1000
   const documents = missing.data?.count ?? 0
   return {
     review: { count: review, label: `${review} need your decision`, urgent: true },
-    bank: { count: bank, label: `${count(bank, 'transaction')} without a category` },
+    bank: { count: bank, more, label: `${more ? 'More than ' : ''}${count(bank, 'transaction')} without a category` },
     platforms: { count: platforms, label: `${count(platforms, 'line')} for you to decide` },
-    documents: { count: documents, label: `${count(documents, 'record')} without a document` },
+    documents: { count: documents, label: `${count(documents, 'payment')} waiting for a document` },
   }
 }
 
@@ -164,7 +166,7 @@ function Sidebar({ company, path, chatOpen, toggleChat }: { company: Company; pa
                 <span className="flex-1 truncate tight:sr-only">{label}</span>
                 {w && w.count > 0 && (
                   <>
-                    <span className={cx('num rounded-full text-[11px] leading-4 font-semibold tight:hidden', w.urgent ? 'bg-warn px-1.5 text-white' : 'text-muted')}>{w.count}</span>
+                    <span className={cx('num rounded-full text-[11px] leading-4 font-semibold tight:hidden', w.urgent ? 'bg-warn px-1.5 text-white' : 'text-muted')}>{w.count.toLocaleString('en-US')}{w.more && '+'}</span>
                     <span className="absolute top-1 right-1 size-1.5 rounded-full bg-warn wide:hidden" aria-hidden />
                   </>
                 )}
@@ -262,7 +264,7 @@ function Shell({ company }: { company: Company }) {
         <DocumentViewer />
         <Sidebar company={company} path={path} chatOpen={chatOpen} toggleChat={() => showChat(!chatOpen)} />
         <div className="@container/work relative flex min-w-0 flex-1">
-          <main ref={main} onScroll={(e) => scrolled.set(current.current, e.currentTarget.scrollTop)} className="@container relative min-w-0 flex-1 overflow-auto [scrollbar-gutter:stable] px-6 pt-4 pb-10">
+          <main ref={main} onScroll={(e) => scrolled.set(current.current, e.currentTarget.scrollTop)} className="@container relative min-w-0 flex-1 overflow-auto [scrollbar-gutter:stable] px-6 pt-4 pb-10 [--under:-1rem]">
             {shown && (shown.note || shown.waiting) && (
               <div role="status" className="mb-3 flex items-center gap-2.5 rounded-md bg-accent-soft py-1.5 pr-1.5 pl-3">
                 <Bot size={16} strokeWidth={1.75} className="shrink-0 text-accent" aria-hidden />

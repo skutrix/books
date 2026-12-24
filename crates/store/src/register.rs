@@ -1,6 +1,7 @@
 //! One account's records: every posted line on it, with a running balance,
-//! narrowed by date, amount and text.
+//! narrowed by date, amount and text. The filter also narrows bank lines and the journal.
 
+use skutrix_books_core::money::parse_cents;
 use skutrix_books_core::CoreError;
 use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
@@ -8,7 +9,7 @@ use sqlx::FromRow;
 
 use crate::{not_found, Account, Store, StoreResult};
 
-/// Which of an account's lines to show. Everything left out is not narrowed by.
+/// Which records of a list to show. Everything left out is not narrowed by.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
 pub struct RegisterFilter {
@@ -16,12 +17,89 @@ pub struct RegisterFilter {
     pub to: Option<NaiveDate>,
     /// Words that must all appear, in any order and any case, in the entry's memo, the line's
     /// memo, the other accounts of the entry, or the bank's description of a linked bank line.
+    /// An amount, such as 67.95, also finds the records of exactly that size.
     pub text: Option<String>,
     /// Smallest and largest amount, in cents, regardless of direction.
     pub min_cents: Option<i64>,
     pub max_cents: Option<i64>,
     /// `debit` for lines that debit the account, `credit` for lines that credit it.
+    /// Of bank lines, `debit` is money in and `credit` money out.
     pub side: Option<String>,
+    /// How many of the newest records kept to leave out, so that a long list can be read a part at a time.
+    pub skip: i64,
+}
+
+/// How many of a list's records fall in one month.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct MonthCount {
+    /// As 2026-11.
+    pub month: String,
+    pub lines: i64,
+}
+
+/// The months of a list sorted by day, in its order.
+pub(crate) fn months<'a>(days: impl Iterator<Item = &'a str>) -> Vec<MonthCount> {
+    let mut months: Vec<MonthCount> = Vec::new();
+    for month in days.map(|day| day.get(..7).unwrap_or(day)) {
+        match months.last_mut() {
+            Some(last) if last.month == month => last.lines += 1,
+            _ => months.push(MonthCount { month: month.to_string(), lines: 1 }),
+        }
+    }
+    months
+}
+
+/// A filter made ready to be held against many records.
+pub(crate) struct Narrow<'a> {
+    filter: &'a RegisterFilter,
+    from: Option<String>,
+    to: Option<String>,
+    words: Vec<String>,
+    /// The size that was searched for, when the text is an amount.
+    size: Option<i64>,
+}
+
+impl RegisterFilter {
+    pub(crate) fn narrow(&self) -> StoreResult<Narrow<'_>> {
+        if let Some(side) = self.side.as_deref() {
+            if !["debit", "credit"].contains(&side) {
+                return Err(CoreError::Invalid(format!("unknown side {side:?}; use debit or credit")).into());
+            }
+        }
+        let text = self.text.as_deref().unwrap_or("");
+        let day = |d: NaiveDate| d.format("%Y-%m-%d").to_string();
+        Ok(Narrow {
+            filter: self,
+            from: self.from.map(day),
+            to: self.to.map(day),
+            words: text.split_whitespace().map(str::to_lowercase).collect(),
+            size: parse_cents(text).ok().map(i64::abs),
+        })
+    }
+}
+
+impl Narrow<'_> {
+    /// The part of the records kept that was asked for.
+    pub(crate) fn part<T>(&self, kept: Vec<T>, limit: i64) -> Vec<T> {
+        kept.into_iter().skip(self.filter.skip.max(0) as usize).take(limit.max(1) as usize).collect()
+    }
+
+    /// Whether a record is kept, by its day, its amounts (one of them has to fit) and all the words it can be found by.
+    pub(crate) fn keeps(&self, day: &str, amounts: &[i64], text: &str) -> bool {
+        let text = text.to_lowercase();
+        self.from.as_deref().is_none_or(|d| day >= d)
+            && self.to.as_deref().is_none_or(|d| day <= d)
+            && amounts.iter().any(|cents| {
+                self.filter.min_cents.is_none_or(|min| cents.abs() >= min)
+                    && self.filter.max_cents.is_none_or(|max| cents.abs() <= max)
+                    && match self.filter.side.as_deref() {
+                        Some("debit") => *cents > 0,
+                        Some("credit") => *cents < 0,
+                        _ => true,
+                    }
+            })
+            && (self.words.iter().all(|word| text.contains(word)) || self.size.is_some_and(|size| amounts.iter().any(|cents| cents.abs() == size)))
+    }
 }
 
 #[derive(Debug, Clone, Serialize, FromRow)]
@@ -65,7 +143,9 @@ pub struct AccountRegister {
     pub shown_total_cents: i64,
     pub shown_debits_cents: i64,
     pub shown_credits_cents: i64,
-    /// Newest first. Cut to `limit`; `shown_lines` says how many there are.
+    /// The months of the lines the filter kept, newest first.
+    pub months: Vec<MonthCount>,
+    /// Newest first, from `skip` on. Cut to `limit`; `shown_lines` says how many there are.
     pub lines: Vec<RegisterLine>,
 }
 
@@ -97,11 +177,7 @@ impl Store {
         let account: Option<Account> =
             sqlx::query_as("SELECT * FROM accounts WHERE id = ?1 AND company_id = ?2").bind(account_id).bind(company_id).fetch_optional(&self.pool).await?;
         let Some(account) = account else { return not_found(format!("account {account_id}")) };
-        if let Some(side) = filter.side.as_deref() {
-            if !["debit", "credit"].contains(&side) {
-                return Err(CoreError::Invalid(format!("unknown side {side:?}; use debit or credit")).into());
-            }
-        }
+        let narrow = filter.narrow()?;
         let mut lines: Vec<RegisterLine> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "SELECT e.id AS entry_id, e.seq, e.entry_date, e.memo, l.memo AS line_memo, l.amount_cents,
                     COALESCE((SELECT group_concat(a.code || ' ' || a.name, '; ') FROM journal_lines o JOIN accounts a ON a.id = o.account_id
@@ -136,27 +212,16 @@ impl Store {
         }
         let all_lines = lines.len() as i64;
 
-        let words: Vec<String> = filter.text.as_deref().unwrap_or("").split_whitespace().map(str::to_lowercase).collect();
-        let (from, to) = (filter.from.map(|d| d.format("%Y-%m-%d").to_string()), filter.to.map(|d| d.format("%Y-%m-%d").to_string()));
         lines.retain(|line| {
-            let size = line.amount_cents.abs();
-            let haystack = format!("{} {} {} {} {}", line.payee, line.memo, line.line_memo, line.other_accounts, line.bank_text.as_deref().unwrap_or("")).to_lowercase();
-            from.as_deref().is_none_or(|d| line.entry_date.as_str() >= d)
-                && to.as_deref().is_none_or(|d| line.entry_date.as_str() <= d)
-                && filter.min_cents.is_none_or(|min| size >= min)
-                && filter.max_cents.is_none_or(|max| size <= max)
-                && match filter.side.as_deref() {
-                    Some("debit") => line.amount_cents > 0,
-                    Some("credit") => line.amount_cents < 0,
-                    _ => true,
-                }
-                && words.iter().all(|word| haystack.contains(word))
+            let text = format!("{} {} {} {} {}", line.payee, line.memo, line.line_memo, line.other_accounts, line.bank_text.as_deref().unwrap_or(""));
+            narrow.keeps(&line.entry_date, &[line.amount_cents], &text)
         });
         let shown_debits_cents: i64 = lines.iter().map(|l| l.amount_cents.max(0)).sum();
         let shown_credits_cents: i64 = lines.iter().map(|l| l.amount_cents.min(0)).sum();
         let shown_lines = lines.len() as i64;
         lines.reverse();
-        lines.truncate(limit.max(1) as usize);
+        let months = months(lines.iter().map(|l| l.entry_date.as_str()));
+        let lines = narrow.part(lines, limit);
         Ok(AccountRegister {
             account,
             balance_cents: balance,
@@ -165,6 +230,7 @@ impl Store {
             shown_total_cents: shown_debits_cents + shown_credits_cents,
             shown_debits_cents,
             shown_credits_cents,
+            months,
             lines,
         })
     }

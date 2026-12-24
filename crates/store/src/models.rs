@@ -151,6 +151,8 @@ pub struct Proposal {
     pub review_note: Option<String>,
     pub result_entry_id: Option<i64>,
     pub result_rule_id: Option<i64>,
+    /// It would book an expense that calls for an invoice or receipt, and none is attached yet. Only the owner may post it so.
+    pub waits_for_document: bool,
     /// What the owner is asked, once escalated, and the answers to pick from.
     pub question: Option<String>,
     pub choices: Option<Json<Vec<Choice>>>,

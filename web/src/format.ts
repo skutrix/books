@@ -28,6 +28,12 @@ export function day(iso: string | null | undefined): string {
   return new Date(y, m - 1, d).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: sameYear ? undefined : 'numeric' })
 }
 
+/** "2026-11" as "Nov 2026". */
+export function monthName(month: string): string {
+  const [y, m] = month.split('-').map(Number)
+  return new Date(y, m - 1, 1).toLocaleDateString('en-US', { month: 'short', year: 'numeric' })
+}
+
 export const period = (from: string, to: string) => `${day(from)} – ${day(to)}`
 
 /** A moment, as "Dec 21, 12:19 PM", with the year when it is not this one. */

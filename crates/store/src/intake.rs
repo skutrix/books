@@ -12,7 +12,7 @@
 //! What the rules cannot decide (a scan, a photo, an odd layout) is left for an agent or the
 //! owner to look at. Nothing here uses a model.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use skutrix_books_core::docfacts::{self, Facts, Financial};
 use skutrix_books_core::policy::{ensure, Action};
@@ -24,6 +24,7 @@ use sha2::{Digest, Sha256};
 use sqlx::FromRow;
 
 use crate::documents::{document_event, Document, EvidenceTarget, NewDocument};
+use crate::register::{months, MonthCount};
 use crate::{not_found, now, Store, StoreError, StoreResult, SYSTEM_TOKEN_ID};
 
 /// How long after its date an unattached document is still tried against new records.
@@ -99,7 +100,7 @@ pub struct DocumentCandidate {
     pub documents: i64,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct DocumentSearch {
     /// Words to look for. Exact words rank first, then documents that are merely alike.
@@ -113,6 +114,23 @@ pub struct DocumentSearch {
     /// `matched`, `looking`, `unmatched`, `needs_look`, `no_charge`, `unread`, `in_review`, `filed` or `set_aside`.
     pub state: Option<String>,
     pub limit: Option<i64>,
+    /// How many of the documents found to leave out, so that a long list can be read a part at a time.
+    pub skip: i64,
+}
+
+/// Kept documents as the Documents page shows them.
+#[derive(Debug, Clone, Serialize)]
+pub struct DocumentPage {
+    /// How many documents there are in each state, whatever is searched for.
+    pub counts: BTreeMap<String, i64>,
+    /// How many were found.
+    pub shown_documents: i64,
+    /// The months of the ones found, newest first. Empty when they are only alike, since the closest then come first.
+    pub months: Vec<MonthCount>,
+    /// All that were found, in order. Only given with the first part.
+    pub ids: Vec<i64>,
+    /// From `skip` on, cut to `limit`.
+    pub documents: Vec<DocumentHit>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -828,7 +846,46 @@ impl Store {
     /// Finds documents by date, kind, amount and words, without opening any. Words are matched exactly first
     /// (any form of search syntax is taken as plain words), then by likeness, which forgives misspellings and broken words.
     pub async fn search_documents(&self, company_id: i64, search: &DocumentSearch) -> StoreResult<Vec<DocumentHit>> {
-        let limit = search.limit.unwrap_or(25).clamp(1, 200) as usize;
+        let mut hits = self.find_documents(company_id, search).await?;
+        hits.truncate(search.limit.unwrap_or(25).clamp(1, 200) as usize);
+        Ok(hits)
+    }
+
+    /// A part of the documents found, with the counts and months of all of them.
+    /// What was set aside as not financial is left out until something is searched for.
+    /// Documents with the very words searched for are listed newest first; ones that are only alike, when no other is found.
+    pub async fn document_page(&self, company_id: i64, search: &DocumentSearch) -> StoreResult<DocumentPage> {
+        let mut counts = BTreeMap::new();
+        for state in sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(format!("SELECT state FROM ({}) d WHERE d.company_id = ?1", crate::documents::SELECT)))
+            .bind(company_id)
+            .fetch_all(&self.pool)
+            .await?
+        {
+            *counts.entry(state).or_insert(0) += 1;
+        }
+        let everything = DocumentSearch { limit: None, skip: 0, ..search.clone() } == DocumentSearch::default();
+        let mut found = self.find_documents(company_id, search).await?;
+        found.retain(|h| !everything || h.document.state != "set_aside");
+        let in_words = search.text.as_deref().is_some_and(|text| !fts_query(text.trim()).is_empty());
+        let by_day = !in_words || found.iter().any(|h| h.exact);
+        let day = |d: &Document| d.document_date.clone().or_else(|| d.period_end.clone()).unwrap_or_else(|| d.added_at.clone());
+        if in_words && by_day {
+            found.retain(|h| h.exact);
+            found.sort_by_key(|h| std::cmp::Reverse((day(&h.document), h.document.id)));
+        }
+        let days: Vec<String> = if by_day { found.iter().map(|h| day(&h.document)).collect() } else { Vec::new() };
+        let skip = search.skip.max(0) as usize;
+        Ok(DocumentPage {
+            counts,
+            shown_documents: found.len() as i64,
+            months: months(days.iter().map(String::as_str)),
+            ids: if skip == 0 { found.iter().map(|h| h.document.id).collect() } else { Vec::new() },
+            documents: found.into_iter().skip(skip).take(search.limit.unwrap_or(100).clamp(1, 5000) as usize).collect(),
+        })
+    }
+
+    /// All the documents that fit, the closest first when words are searched for, else the newest.
+    async fn find_documents(&self, company_id: i64, search: &DocumentSearch) -> StoreResult<Vec<DocumentHit>> {
         let rows: Vec<Document> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "SELECT * FROM ({}) d WHERE d.company_id = ?1 AND (?2 IS NULL OR d.kind = ?2)
                AND (?3 IS NULL OR COALESCE(d.period_end, d.document_date, substr(d.added_at, 1, 10)) >= ?3)
@@ -849,7 +906,7 @@ impl Store {
         let text = search.text.as_deref().unwrap_or("").trim();
         let query = fts_query(text);
         if query.is_empty() {
-            return Ok(rows.into_iter().take(limit).map(|document| DocumentHit { document, score: 0.0, exact: false, snippet: String::new() }).collect());
+            return Ok(rows.into_iter().map(|document| DocumentHit { document, score: 0.0, exact: false, snippet: String::new() }).collect());
         }
         let exact: HashMap<i64, (f64, String)> = sqlx::query_as::<_, (i64, f64, String)>(
             "SELECT rowid, bm25(document_index, 4.0, 6.0, 8.0, 1.0), snippet(document_index, -1, '[', ']', ' … ', 14) FROM document_index WHERE document_index MATCH ?1",
@@ -883,7 +940,6 @@ impl Store {
             })
             .collect();
         hits.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal));
-        hits.truncate(limit);
         Ok(hits)
     }
 }

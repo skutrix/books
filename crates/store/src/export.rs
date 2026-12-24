@@ -9,7 +9,7 @@ use chrono::{Days, NaiveDate};
 use serde::Serialize;
 use sqlx::FromRow;
 
-use crate::{Account, BankAccount, BankTransaction, ChainReport, Company, Document, JournalLine, MissingFilter, MissingReport, Store, StoreError, StoreResult, TrialBalanceRow, Vendor};
+use crate::{Account, BankAccount, BankTransaction, ChainReport, Company, Document, JournalLine, Store, StoreError, StoreResult, TrialBalanceRow, UndocumentedEntry, Vendor};
 
 #[derive(Debug, Clone, FromRow)]
 pub struct ExportEntry {
@@ -147,7 +147,7 @@ pub struct BooksExport {
     /// The number of each entry a bank line is in the books as, by entry id.
     pub entry_numbers: HashMap<i64, i64>,
     pub documents: Vec<ExportDocument>,
-    pub missing: MissingReport,
+    pub undocumented: Vec<UndocumentedEntry>,
     pub profit_and_loss: ProfitAndLoss,
     pub balance_sheet: BalanceSheet,
     pub chain: ChainReport,
@@ -179,7 +179,7 @@ impl BooksExport {
             entries: self.entries.len(),
             documents: self.documents.len(),
             document_bytes: self.documents.iter().map(|d| d.document.size_bytes).sum(),
-            missing_documents: self.missing.count,
+            missing_documents: self.undocumented.len() as i64,
             unposted_lines: self.unposted_lines(),
         }
     }
@@ -404,7 +404,7 @@ impl Store {
             accounts: self.accounts(company_id).await?,
             opening: self.trial_balance(company_id, from_date.checked_sub_days(Days::new(1))).await?,
             closing: self.trial_balance(company_id, Some(to_date)).await?,
-            missing: self.missing_documents(company_id, &MissingFilter { from: Some(from_date), to: Some(to_date), limit: Some(i64::MAX), ..Default::default() }).await?,
+            undocumented: self.undocumented_entries(company_id, from_date, to_date).await?,
             profit_and_loss: self.profit_and_loss(company_id, Some(from_date), Some(to_date)).await?,
             balance_sheet: self.balance_sheet(company_id, to_date).await?,
             chain: self.verify_chain(company_id).await?,

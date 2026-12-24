@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import { ArrowLeftRight, ChevronRight, CircleCheck, CloudAlert, FileQuestion, FileText, FileX, Inbox, Landmark, PlugZap, Scale, ScanText, ShieldAlert, ShieldCheck, ShoppingBag, EyeOff, Unplug, Upload, type LucideIcon } from 'lucide-react'
 import type { ReactNode } from 'react'
-import { api, money, type BankAccount, type BankTransaction, type ChainReport, type Company, type DocumentInfo, type MissingReport, type PlatformStatus, type Platforms, type ProfitAndLoss, type Proposal, type StatementCheck, type TrialBalanceRow } from '../api'
+import { api, money, type BankAccount, type BankTransaction, type ChainReport, type Company, type DocumentPage, type MissingReport, type PlatformStatus, type Platforms, type ProfitAndLoss, type Proposal, type StatementCheck, type TrialBalanceRow } from '../api'
 import { useBooksFolder } from '../booksfolder'
 import { count, day, today } from '../format'
 import { portTaken, usePort } from '../port'
@@ -62,8 +62,8 @@ export function Home({ company }: { company: Company }) {
   const year = useQuery({ queryKey: ['profit-and-loss', company.id, from, to], queryFn: () => api<ProfitAndLoss>(`${base}/reports/profit-and-loss?from=${from}&to=${to}`) })
   const proposed = useQuery({ queryKey: ['proposals', company.id, 'proposed'], queryFn: () => api<Proposal[]>(`${base}/proposals?status=proposed&limit=1000`) })
   const escalated = useQuery({ queryKey: ['proposals', company.id, 'escalated'], queryFn: () => api<Proposal[]>(`${base}/proposals?status=escalated&limit=1000`) })
-  const missing = useQuery({ queryKey: ['missing-documents', company.id, ''], queryFn: () => api<MissingReport>(`${base}/documents/missing?`) })
-  const documents = useQuery({ queryKey: ['documents', company.id, 'all'], queryFn: () => api<DocumentInfo[]>(`${base}/documents?limit=5000`) })
+  const missing = useQuery({ queryKey: ['missing-documents', company.id, ''], queryFn: () => api<MissingReport>(`${base}/documents/missing?limit=1`) })
+  const documents = useQuery({ queryKey: ['documents', company.id, 'counts'], queryFn: () => api<DocumentPage>(`${base}/documents/page?limit=1`) })
   const statements = useQuery({ queryKey: ['statements', company.id, ''], queryFn: () => api<StatementCheck[]>(`${base}/statements?`) })
   const recent = useQuery({ queryKey: ['bank-transactions', company.id, 'recent'], queryFn: () => api<BankTransaction[]>(`${base}/bank-transactions?limit=8`) })
   const chain = useQuery({ queryKey: ['verify', company.id], queryFn: () => api<ChainReport>(`${base}/verify`) })
@@ -77,11 +77,11 @@ export function Home({ company }: { company: Company }) {
   const balanceOf = new Map((balances.data ?? []).map((r) => [r.account_id, r.balance_cents]))
   const bankList = banks.data ?? []
   const unpostedChange = p ? p.net_income_with_unposted_cents - p.net_income_cents : 0
-  const needsLook = (documents.data ?? []).filter((d) => d.state === 'needs_look').length
-  const unread = (documents.data ?? []).filter((d) => d.state === 'unread').length
+  const needsLook = documents.data?.counts.needs_look ?? 0
+  const unread = documents.data?.counts.unread ?? 0
   const missingCount = missing.data?.count ?? 0
   const decide = escalated.data?.length ?? 0
-  const underReview = proposed.data?.length ?? 0
+  const underReview = (proposed.data ?? []).filter((p) => !p.waits_for_document).length
   const quiet = p !== undefined && p.problems.length === 0 && missingCount + needsLook + unread + decide + underReview === 0 && !backupFailed && !moved
 
   // Nothing has come in yet, so there is nothing to agree with.
@@ -185,7 +185,7 @@ export function Home({ company }: { company: Company }) {
               ))}
               {missingCount > 0 && (
                 <Todo icon={FileX} open={() => go('/documents/missing')}>
-                  {count(missingCount, 'record has', 'records have')} no document <span className="text-muted">· {money(missing.data!.amount_cents)}</span>
+                  {count(missingCount, 'payment waits', 'payments wait')} for a document <span className="text-muted">· {money(missing.data!.amount_cents)}</span>
                 </Todo>
               )}
               {needsLook > 0 && (

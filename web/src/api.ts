@@ -240,6 +240,9 @@ export const DOCUMENT_STATES: Record<string, { label: string; tone: 'neutral' | 
 
 export type DocumentHit = DocumentInfo & { score: number; exact: boolean; snippet: string }
 
+/** `counts` are of all documents by state, `months` and `ids` of the ones found. Only the first part carries `ids`. */
+export type DocumentPage = { counts: Record<string, number>; shown_documents: number; months: MonthCount[]; ids: number[]; documents: DocumentHit[] }
+
 export type DocumentCandidate = {
   entry_id: number | null
   bank_transaction_id: number | null
@@ -258,22 +261,21 @@ export type FetchTargets = { downloads_folder: string; targets: { vendor: string
 export type DeletedDocument = { id: number; document_id: number; filename: string; note: string; deleted_by_label: string; deleted_at: string }
 
 export type MissingDocument = {
-  entry_id: number
-  seq: number
-  entry_date: string
+  status: 'uncategorized' | 'waiting' | 'escalated'
+  proposal_id: number | null
+  bank_transaction_id: number | null
+  bank_account_id: number | null
+  date: string
   memo: string
   amount_cents: number
   accounts: string
-  bank_transaction_id: number | null
   bank_description: string | null
   possible_documents: number
 }
 
-export type MissingReport = { count: number; amount_cents: number; items: MissingDocument[] }
+export type MissingReport = { count: number; amount_cents: number; months: MonthCount[]; items: MissingDocument[] }
 
 export type DocumentRule = { id: number; code: string; name: string; type: string; needs_document: boolean; set_by_owner: boolean }
-
-export type Waiver = { id: number; entry_id: number; seq: number; entry_date: string; memo: string; note: string; waived_by_label: string; waived_at: string }
 
 export type DocumentInfo = {
   id: number
@@ -410,6 +412,17 @@ export type BankTransaction = {
   entry_id: number | null
 }
 
+/** A part of one bank account's lines, with how many there are in each view. */
+export type BankLines = {
+  review: number
+  posted: number
+  excluded: number
+  shown_lines: number
+  shown_total_cents: number
+  months: MonthCount[]
+  lines: BankTransaction[]
+}
+
 export type AccountConnection = {
   credential_hint: string
   credential_warning: string | null
@@ -511,7 +524,7 @@ export type Vendor = {
   } | null
 }
 
-export type VendorPageData = Vendor & { history: { id: number; seq: number; entry_date: string; memo: string; accounts: string; amount_cents: number; documents: number; missing: boolean }[] }
+export type VendorPageData = Vendor & { history: { id: number; seq: number; entry_date: string; memo: string; accounts: string; amount_cents: number; documents: number }[] }
 
 /** Someone the books name often who is not in the vendor list. */
 export type VendorSuggestion = { name: string; names: string[]; website: string; instructions: string; account_id: number | null; entries: number; spent_cents: number }
@@ -537,6 +550,9 @@ export type RegisterLine = {
   balance_cents: number
 }
 
+/** How many of a list's records fall in a month, such as 2026-11. */
+export type MonthCount = { month: string; lines: number }
+
 export type AccountRegister = {
   account: Account
   balance_cents: number
@@ -545,6 +561,7 @@ export type AccountRegister = {
   shown_total_cents: number
   shown_debits_cents: number
   shown_credits_cents: number
+  months: MonthCount[]
   lines: RegisterLine[]
 }
 
@@ -617,6 +634,8 @@ export type Proposal = {
     subtype?: AccountSubtype
     source?: string
     entries?: { entry_date: string; memo?: string; lines: EntryLine[] }[]
+    /** The receipt of an expense that no bank line stands behind. */
+    document_id?: number
   } & Partial<StatementReading>
   rationale: string
   bank_transaction_id: number | null
@@ -627,6 +646,8 @@ export type Proposal = {
   proposed_at: string
   review_note: string | null
   result_entry_id: number | null
+  /** An expense whose invoice or receipt is not attached yet. Only the owner may post it so. */
+  waits_for_document: boolean
   /** The statement a reading is of. */
   document_id: number | null
   /** What the reviewer asks the owner, and the answers to pick from. */
@@ -660,6 +681,8 @@ export type JournalEntry = {
   reversed_by_entry_id: number | null
   lines: { line_no: number; account_id: number; account_code: string; account_name: string; amount_cents: number; memo: string }[]
 }
+
+export type JournalPage = { all_entries: number; shown_entries: number; months: MonthCount[]; entries: JournalEntry[] }
 
 export type TrialBalanceRow = { account_id: number; code: string; name: string; type: AccountType; balance_cents: number }
 

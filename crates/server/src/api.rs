@@ -101,6 +101,7 @@ pub fn router() -> Router<App> {
         .route("/companies/{company}/bank-transactions/{id}/unmatch", post(unmatch_line))
         .route("/companies/{company}/bank-transactions/{id}/exclude", post(exclude_line))
         .route("/companies/{company}/bank-transactions/{id}/restore", post(restore_line))
+        .route("/companies/{company}/bank-accounts/{bank}/lines", get(bank_lines))
         .route("/companies/{company}/bank-accounts/{bank}/reconciliation", get(reconciliation).post(record_reconciliation))
         .route("/companies/{company}/bank-accounts/{bank}/reconciliations", get(list_reconciliations))
         .route("/sources", get(list_sources))
@@ -119,6 +120,7 @@ pub fn router() -> Router<App> {
         .route("/companies/{company}/documents", get(list_documents).post(add_document).layer(axum::extract::DefaultBodyLimit::max(40 * 1024 * 1024)))
         .route("/companies/{company}/documents/check", get(check_documents))
         .route("/companies/{company}/documents/search", get(search_documents))
+        .route("/companies/{company}/documents/page", get(document_page))
         .route("/companies/{company}/documents/rejections", get(document_rejections))
         .route("/companies/{company}/documents/match", post(match_documents))
         .route("/companies/{company}/documents/missing", get(missing_documents))
@@ -134,8 +136,6 @@ pub fn router() -> Router<App> {
         .route("/companies/{company}/mailboxes/{mailbox}/disconnect", post(mailbox_disconnect))
         .route("/companies/{company}/documents/rules", get(document_rules))
         .route("/companies/{company}/documents/rules/{account}", post(set_document_rule))
-        .route("/companies/{company}/documents/waivers", get(document_waivers).post(waive_document))
-        .route("/companies/{company}/documents/waivers/{entry}/remove", post(unwaive_document))
         .route("/companies/{company}/documents/{id}/candidates", get(document_candidates))
         .route("/companies/{company}/documents/{id}/review", post(review_document))
         .route("/companies/{company}/documents/{id}", get(get_document))
@@ -307,6 +307,8 @@ async fn import_csv(
 #[derive(Deserialize)]
 struct ListQuery {
     status: Option<String>,
+    /// Of a bank account's lines: `review`, `posted` or `excluded`.
+    view: Option<String>,
     limit: Option<i64>,
     account_id: Option<i64>,
     bank_account_id: Option<i64>,
@@ -410,12 +412,34 @@ struct RegisterQuery {
     min_cents: Option<i64>,
     max_cents: Option<i64>,
     side: Option<String>,
+    skip: Option<i64>,
     limit: Option<i64>,
 }
 
+impl RegisterQuery {
+    fn filter(self) -> (skutrix_books_store::RegisterFilter, i64) {
+        let limit = self.limit.unwrap_or(500).clamp(1, 5000);
+        let filter = skutrix_books_store::RegisterFilter {
+            from: self.from,
+            to: self.to,
+            text: self.text,
+            min_cents: self.min_cents,
+            max_cents: self.max_cents,
+            side: self.side,
+            skip: self.skip.unwrap_or(0),
+        };
+        (filter, limit)
+    }
+}
+
 async fn account_register(State(store): State<App>, Path((company, id)): Path<(i64, i64)>, Query(q): Query<RegisterQuery>) -> ApiResult<Value> {
-    let filter = skutrix_books_store::RegisterFilter { from: q.from, to: q.to, text: q.text, min_cents: q.min_cents, max_cents: q.max_cents, side: q.side };
-    ok(store.account_register(company, id, &filter, q.limit.unwrap_or(500).clamp(1, 5000)).await?)
+    let (filter, limit) = q.filter();
+    ok(store.account_register(company, id, &filter, limit).await?)
+}
+
+async fn bank_lines(State(store): State<App>, Path((company, bank)): Path<(i64, i64)>, Query(list): Query<ListQuery>, Query(q): Query<RegisterQuery>) -> ApiResult<Value> {
+    let (filter, limit) = q.filter();
+    ok(store.bank_lines(company, bank, list.view.as_deref().unwrap_or("review"), &filter, limit).await?)
 }
 
 async fn position(State(store): State<App>, Path(company): Path<i64>) -> ApiResult<Value> {
@@ -468,8 +492,9 @@ async fn correct_entry(State(store): State<App>, Extension(actor): Extension<Act
     ok(store.correct_entry(&actor, company, id, &body.entry, &body.reason).await?)
 }
 
-async fn list_journal(State(store): State<App>, Path(company): Path<i64>, Query(q): Query<ListQuery>) -> ApiResult<Value> {
-    ok(store.journal(company, q.account_id, limit(&q)).await?)
+async fn list_journal(State(store): State<App>, Path(company): Path<i64>, Query(list): Query<ListQuery>, Query(q): Query<RegisterQuery>) -> ApiResult<Value> {
+    let (filter, limit) = q.filter();
+    ok(store.journal_page(company, list.account_id, &filter, limit).await?)
 }
 
 async fn get_entry(State(store): State<App>, Path(id): Path<i64>) -> ApiResult<Value> {
@@ -731,6 +756,10 @@ async fn search_documents(State(store): State<App>, Path(company): Path<i64>, Qu
     ok(store.search_documents(company, &search).await?)
 }
 
+async fn document_page(State(store): State<App>, Path(company): Path<i64>, Query(search): Query<skutrix_books_store::DocumentSearch>) -> ApiResult<Value> {
+    ok(store.document_page(company, &search).await?)
+}
+
 async fn document_rejections(State(store): State<App>, Path(company): Path<i64>) -> ApiResult<Value> {
     ok(store.document_rejections(company, 200).await?)
 }
@@ -803,27 +832,6 @@ async fn set_document_rule(
     Json(body): Json<DocumentRuleBody>,
 ) -> ApiResult<Value> {
     ok(store.set_document_rule(&actor, company, account, body.needs_document).await?)
-}
-
-async fn document_waivers(State(store): State<App>, Path(company): Path<i64>) -> ApiResult<Value> {
-    ok(store.document_waivers(company).await?)
-}
-
-#[derive(Deserialize)]
-struct WaiveBody {
-    entry_id: i64,
-    #[serde(default)]
-    note: String,
-}
-
-async fn waive_document(State(store): State<App>, Extension(actor): Extension<Actor>, Path(company): Path<i64>, Json(body): Json<WaiveBody>) -> ApiResult<Value> {
-    store.waive_document(&actor, company, body.entry_id, &body.note).await?;
-    ok(store.document_waivers(company).await?)
-}
-
-async fn unwaive_document(State(store): State<App>, Extension(actor): Extension<Actor>, Path((company, entry)): Path<(i64, i64)>) -> ApiResult<Value> {
-    store.unwaive_document(&actor, company, entry).await?;
-    ok(store.document_waivers(company).await?)
 }
 
 async fn get_document(State(store): State<App>, Path((company, id)): Path<(i64, i64)>) -> ApiResult<Value> {

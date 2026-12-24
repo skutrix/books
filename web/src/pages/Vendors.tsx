@@ -187,7 +187,7 @@ export function Vendors({ company }: { company: Company }) {
               </Td>
               <Td className="truncate text-muted @max-3xl:hidden">{account(v.account_id)}</Td>
               <Td className="num text-muted @max-2xl:hidden">{day(v.last_date)}</Td>
-              <Td className="@max-xl:hidden">{v.missing > 0 ? <State icon={FileX} tone="warn" label={`${v.missing} missing`} /> : v.entries > 0 && <span className="text-muted">Complete</span>}</Td>
+              <Td className="@max-xl:hidden">{v.missing > 0 && <State icon={FileX} tone="warn" label={`${v.missing} missing`} />}</Td>
               <Td right>{money(v.spent_year_cents)}</Td>
               <Td right className="@max-xl:hidden">
                 {money(v.spent_cents)}
@@ -363,7 +363,7 @@ export function VendorPage({ company, id }: { company: Company; id: number }) {
                 <Td className="truncate text-muted @max-2xl:hidden" title={e.accounts}>
                   {e.accounts}
                 </Td>
-                <Td className="!px-1">{e.missing ? <State icon={FileX} tone="warn" label="No document" quiet /> : <Clip count={e.documents} />}</Td>
+                <Td className="!px-1"><Clip count={e.documents} /></Td>
                 <Td right>{money(e.amount_cents)}</Td>
               </Row>
             ))}

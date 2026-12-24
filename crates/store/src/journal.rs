@@ -7,6 +7,7 @@ use chrono::NaiveDate;
 use serde::Serialize;
 use sqlx::SqliteConnection;
 
+use crate::register::{months, MonthCount, RegisterFilter};
 use crate::{not_found, now, JournalEntry, JournalLine, Store, StoreResult, TrialBalanceRow};
 
 #[derive(Debug, Clone, Serialize)]
@@ -115,7 +116,54 @@ fn entry_select() -> String {
     )
 }
 
+/// Posted entries as the Journal page shows them.
+#[derive(Debug, Clone, Serialize)]
+pub struct JournalPage {
+    /// How many entries there are in all, and how many the filter kept.
+    pub all_entries: i64,
+    pub shown_entries: i64,
+    /// The months of the entries the filter kept, newest first.
+    pub months: Vec<MonthCount>,
+    /// Newest day first, from `skip` on. Cut to `limit`; `shown_entries` says how many there are.
+    pub entries: Vec<JournalEntry>,
+}
+
 impl Store {
+    /// Posted entries narrowed by the filter, whose words are looked for in the number, the memo, and the
+    /// accounts and memos of the lines. `account_id` narrows to entries touching that account.
+    pub async fn journal_page(&self, company_id: i64, account_id: Option<i64>, filter: &RegisterFilter, limit: i64) -> StoreResult<JournalPage> {
+        let narrow = filter.narrow()?;
+        // Every line first, light enough to look through them all; the entries on the page are then read in full.
+        let lines: Vec<(i64, i64, String, String, i64, i64, String)> = sqlx::query_as(
+            "SELECT e.id, e.seq, e.entry_date, e.memo, l.account_id, l.amount_cents, a.code || ' ' || a.name || ' ' || l.memo
+             FROM journal_entries e JOIN journal_lines l ON l.entry_id = e.id JOIN accounts a ON a.id = l.account_id
+             WHERE e.company_id = ?1 AND e.posted = 1 ORDER BY e.entry_date DESC, e.seq DESC, l.line_no",
+        )
+        .bind(company_id)
+        .fetch_all(&self.pool)
+        .await?;
+        let (mut all_entries, mut kept) = (0, Vec::new());
+        for entry in lines.chunk_by(|a, b| a.0 == b.0) {
+            all_entries += 1;
+            let (id, seq, day, memo, ..) = &entry[0];
+            let amounts: Vec<i64> = entry.iter().map(|l| l.5).collect();
+            let text = entry.iter().fold(format!("#{seq} {memo}"), |text, l| format!("{text} {}", l.6));
+            if account_id.is_none_or(|account| entry.iter().any(|l| l.4 == account)) && narrow.keeps(day, &amounts, &text) {
+                kept.push((*id, day.as_str()));
+            }
+        }
+        let shown_entries = kept.len() as i64;
+        let months = months(kept.iter().map(|(_, day)| *day));
+        let part: Vec<i64> = narrow.part(kept, limit).into_iter().map(|(id, _)| id).collect();
+        let mut entries: Vec<JournalEntry> =
+            sqlx::query_as(sqlx::AssertSqlSafe(format!("{} WHERE e.id IN (SELECT value FROM json_each(?1)) ORDER BY e.entry_date DESC, e.seq DESC", entry_select())))
+                .bind(serde_json::to_string(&part).expect("ids serialize"))
+                .fetch_all(&self.pool)
+                .await?;
+        self.attach_lines(&mut entries).await?;
+        Ok(JournalPage { all_entries, shown_entries, months, entries })
+    }
+
     /// Posted entries, newest first. `account_id` narrows to entries touching that account.
     pub async fn journal(&self, company_id: i64, account_id: Option<i64>, limit: i64) -> StoreResult<Vec<JournalEntry>> {
         let mut entries: Vec<JournalEntry> = sqlx::query_as(sqlx::AssertSqlSafe(format!(

@@ -18,11 +18,26 @@ use sqlx::SqliteConnection;
 use crate::journal::post_entry;
 use crate::platforms::settle_lines;
 use crate::proposals::{insert_proposal, mark_posted};
-use crate::{now, BankTransaction, Store, StoreResult, SYSTEM_TOKEN_ID};
+use crate::register::{months, MonthCount};
+use crate::{now, BankTransaction, RegisterFilter, Store, StoreResult, SYSTEM_TOKEN_ID};
 
 /// Bank transactions with their categorization status.
-/// `?1` company, `?2` status filter or NULL, `?3` id filter or NULL, `?4` limit.
-pub(crate) const BANK_TRANSACTIONS_SQL: &str = "SELECT q.*,
+/// `?1` company, `?2` status filter or NULL, `?3` id filter or NULL, `?4` limit, `?5` bank account or NULL.
+/// Each line's entry and status are worked out once, in `q`, and not again for every column made from them.
+pub(crate) const BANK_TRANSACTIONS_SQL: &str = "WITH q AS MATERIALIZED (
+        SELECT t.id, (SELECT b.ledger_account_id FROM bank_accounts b WHERE b.id = t.bank_account_id) AS ledger_account_id, t.company_id, t.bank_account_id, t.posted_date, t.amount_cents, t.description, t.external_id,
+               p.id AS proposal_id, x.reason AS excluded_reason, COALESCE(m.entry_id, (SELECT MAX(x.id) FROM journal_entries x WHERE x.bank_transaction_id = t.id AND x.posted = 1 AND x.reverses_entry_id IS NULL AND NOT EXISTS (SELECT 1 FROM journal_entries r WHERE r.reverses_entry_id = x.id AND r.posted = 1)), p.result_entry_id) AS entry_id, sd.details AS details,
+               (SELECT COUNT(DISTINCT dl.document_id) FROM document_links dl WHERE dl.removed_at IS NULL
+                   AND (dl.bank_transaction_id = t.id OR dl.entry_id = COALESCE(m.entry_id, (SELECT MAX(x.id) FROM journal_entries x WHERE x.bank_transaction_id = t.id AND x.posted = 1 AND x.reverses_entry_id IS NULL AND NOT EXISTS (SELECT 1 FROM journal_entries r WHERE r.reverses_entry_id = x.id AND r.posted = 1)), p.result_entry_id))) AS documents,
+               CASE WHEN m.entry_id IS NOT NULL THEN 'matched' WHEN p.id IS NULL AND x.bank_transaction_id IS NOT NULL THEN 'excluded' WHEN p.id IS NULL THEN 'uncategorized'
+                    WHEN p.status = 'posted' THEN 'posted' ELSE 'pending' END AS status
+        FROM bank_transactions t
+        LEFT JOIN proposals p ON p.bank_transaction_id = t.id AND p.status IN ('proposed','escalated','posted')
+        LEFT JOIN bank_matches m ON m.bank_transaction_id = t.id
+        LEFT JOIN bank_exclusions x ON x.bank_transaction_id = t.id
+        LEFT JOIN bank_line_details sd ON sd.bank_transaction_id = t.id
+        WHERE t.company_id = ?1 AND (?3 IS NULL OR t.id = ?3) AND (?5 IS NULL OR t.bank_account_id = ?5))
+     SELECT q.*,
         (SELECT e.memo FROM journal_entries e WHERE e.id = q.entry_id) AS entry_memo,
         CASE WHEN q.status = 'uncategorized' THEN (SELECT u.entry_id FROM bank_match_removals u WHERE u.bank_transaction_id = q.id ORDER BY u.id DESC LIMIT 1) END AS unlinked_entry_id,
         (SELECT NULLIF(ep.payee, '') FROM entry_payees ep WHERE ep.entry_id = q.entry_id ORDER BY ep.id DESC LIMIT 1) AS set_payee,
@@ -36,20 +51,24 @@ pub(crate) const BANK_TRANSACTIONS_SQL: &str = "SELECT q.*,
                   JOIN accounts a ON a.id = json_extract(j.value, '$.account_id')
                  WHERE pp.id = q.proposal_id AND pp.kind = 'journal_entry' AND a.id <> q.ledger_account_id))
         END AS category
-     FROM (
-        SELECT t.id, (SELECT b.ledger_account_id FROM bank_accounts b WHERE b.id = t.bank_account_id) AS ledger_account_id, t.company_id, t.bank_account_id, t.posted_date, t.amount_cents, t.description, t.external_id,
-               p.id AS proposal_id, x.reason AS excluded_reason, COALESCE(m.entry_id, (SELECT MAX(x.id) FROM journal_entries x WHERE x.bank_transaction_id = t.id AND x.posted = 1 AND x.reverses_entry_id IS NULL AND NOT EXISTS (SELECT 1 FROM journal_entries r WHERE r.reverses_entry_id = x.id AND r.posted = 1)), p.result_entry_id) AS entry_id, sd.details AS details,
-               (SELECT COUNT(DISTINCT dl.document_id) FROM document_links dl WHERE dl.removed_at IS NULL
-                   AND (dl.bank_transaction_id = t.id OR dl.entry_id = COALESCE(m.entry_id, (SELECT MAX(x.id) FROM journal_entries x WHERE x.bank_transaction_id = t.id AND x.posted = 1 AND x.reverses_entry_id IS NULL AND NOT EXISTS (SELECT 1 FROM journal_entries r WHERE r.reverses_entry_id = x.id AND r.posted = 1)), p.result_entry_id))) AS documents,
-               CASE WHEN m.entry_id IS NOT NULL THEN 'matched' WHEN p.id IS NULL AND x.bank_transaction_id IS NOT NULL THEN 'excluded' WHEN p.id IS NULL THEN 'uncategorized'
-                    WHEN p.status = 'posted' THEN 'posted' ELSE 'pending' END AS status
-        FROM bank_transactions t
-        LEFT JOIN proposals p ON p.bank_transaction_id = t.id AND p.status IN ('proposed','escalated','posted')
-        LEFT JOIN bank_matches m ON m.bank_transaction_id = t.id
-        LEFT JOIN bank_exclusions x ON x.bank_transaction_id = t.id
-        LEFT JOIN bank_line_details sd ON sd.bank_transaction_id = t.id) q
-     WHERE company_id = ?1 AND (?2 IS NULL OR status = ?2) AND (?3 IS NULL OR id = ?3) AND (?5 IS NULL OR bank_account_id = ?5)
+     FROM q WHERE ?2 IS NULL OR status = ?2
      ORDER BY posted_date DESC, id DESC LIMIT ?4";
+
+/// One bank account's lines as its page shows them.
+#[derive(Debug, Clone, Serialize)]
+pub struct BankLines {
+    /// How many lines the account has in each view, whatever the filter keeps.
+    pub review: i64,
+    pub posted: i64,
+    pub excluded: i64,
+    /// How many of the view's lines the filter kept, and their sum.
+    pub shown_lines: i64,
+    pub shown_total_cents: i64,
+    /// The months of the lines the filter kept, newest first.
+    pub months: Vec<MonthCount>,
+    /// Newest first, from `skip` on. Cut to `limit`; `shown_lines` says how many there are.
+    pub lines: Vec<BankTransaction>,
+}
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ImportSummary {
@@ -73,7 +92,8 @@ async fn open_lines(conn: &mut sqlx::SqliteConnection, bank_account_id: i64) -> 
         .await?)
 }
 
-/// Books every uncategorized bank transaction that an active rule matches.
+/// Books every uncategorized bank transaction that an active rule matches. An expense that still lacks its document is
+/// only proposed. A line whose rule was turned down once is left for someone to categorize.
 /// Returns how many entries were posted. Runs inside the caller's transaction.
 /// Lines of a payment platform that has been set up follow the accounts chosen for it, not the rules.
 pub(crate) async fn apply_rules(conn: &mut SqliteConnection, company_id: i64) -> StoreResult<i64> {
@@ -97,6 +117,7 @@ pub(crate) async fn apply_rules(conn: &mut SqliteConnection, company_id: i64) ->
                AND NOT EXISTS (SELECT 1 FROM bank_matches m WHERE m.bank_transaction_id = t.id)
                AND NOT EXISTS (SELECT 1 FROM bank_exclusions x WHERE x.bank_transaction_id = t.id)
                AND NOT EXISTS (SELECT 1 FROM platform_settings s WHERE s.bank_account_id = t.bank_account_id)
+               AND NOT EXISTS (SELECT 1 FROM proposals p WHERE p.bank_transaction_id = t.id AND p.origin_rule_id IS NOT NULL AND p.status IN ('rejected','withdrawn'))
          ORDER BY t.posted_date, t.id",
     )
     .bind(company_id)
@@ -118,6 +139,10 @@ pub(crate) async fn apply_rules(conn: &mut SqliteConnection, company_id: i64) ->
         let rationale = format!("Matched rule #{rule_id} \"{pattern}\"");
         let proposal_id =
             insert_proposal(conn, company_id, ProposalKind::JournalEntry, &payload, &rationale, Some(txn_id), Some(*rule_id), SYSTEM_TOKEN_ID).await?;
+        // The rule says what it is. An expense then waits for its document like any other.
+        if crate::missing::proposal_waits(conn, proposal_id).await? {
+            continue;
+        }
         let entry_id = post_entry(conn, company_id, &draft, Some(proposal_id), Some(txn_id), SYSTEM_TOKEN_ID).await?;
         mark_posted(conn, proposal_id, SYSTEM_TOKEN_ID, "auto-posted by rule", Some(entry_id), None).await?;
         posted += 1;
@@ -336,6 +361,30 @@ impl Store {
             .fetch_all(&self.pool)
             .await?;
         Ok(lines.into_iter().map(BankTransaction::named).collect())
+    }
+
+    /// One bank account's lines in a view, narrowed by the filter: `review` for what is not in the books yet,
+    /// `posted` for what is, `excluded` for what the owner keeps out.
+    pub async fn bank_lines(&self, company_id: i64, bank_account_id: i64, view: &str, filter: &RegisterFilter, limit: i64) -> StoreResult<BankLines> {
+        let view_of = |status: &str| match status {
+            "uncategorized" | "pending" => "review",
+            "excluded" => "excluded",
+            _ => "posted",
+        };
+        if !["review", "posted", "excluded"].contains(&view) {
+            return Err(CoreError::Invalid(format!("unknown view {view:?}; use review, posted, or excluded")).into());
+        }
+        let narrow = filter.narrow()?;
+        let mut lines = self.bank_transactions_of(company_id, Some(bank_account_id), None, -1).await?;
+        let count = |v: &str| lines.iter().filter(|t| view_of(&t.status) == v).count() as i64;
+        let (review, posted, excluded) = (count("review"), count("posted"), count("excluded"));
+        lines.retain(|t| {
+            let text = [t.name.as_str(), &t.payee, &t.description, t.details.as_deref().unwrap_or(""), t.category.as_deref().unwrap_or("")].join(" ");
+            view_of(&t.status) == view && narrow.keeps(&t.posted_date, &[t.amount_cents], &text)
+        });
+        let (shown_lines, shown_total_cents) = (lines.len() as i64, lines.iter().map(|t| t.amount_cents).sum());
+        let months = months(lines.iter().map(|t| t.posted_date.as_str()));
+        Ok(BankLines { review, posted, excluded, shown_lines, shown_total_cents, months, lines: narrow.part(lines, limit) })
     }
 
     /// Keeps a line out of the books, or with `reason: None` puts it back for categorizing.

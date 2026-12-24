@@ -10,7 +10,7 @@
 
 use skutrix_books_core::ledger::{EntryDraft, LineDraft};
 use skutrix_books_core::policy::{ensure, Action};
-use skutrix_books_core::{AccountType, Actor, CoreError};
+use skutrix_books_core::{AccountType, Actor, CoreError, ProposalKind};
 use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 use sqlx::FromRow;
@@ -207,6 +207,10 @@ impl Store {
     pub async fn propose_owner_paid_expense(&self, actor: &Actor, company_id: i64, expense: &OwnerPaidExpense, rationale: &str) -> StoreResult<ProposalDetail> {
         ensure(actor, Action::Propose)?;
         let (draft, _) = self.owner_paid_draft(actor, company_id, expense, false).await?;
-        self.propose_journal_entry(actor, company_id, &draft, rationale, None).await
+        let mut payload = serde_json::to_value(&draft).expect("draft serializes");
+        if let Some(document_id) = expense.document_id {
+            payload["document_id"] = document_id.into();
+        }
+        self.propose(actor, company_id, ProposalKind::JournalEntry, payload, rationale, None).await
     }
 }

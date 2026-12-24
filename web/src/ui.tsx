@@ -342,7 +342,7 @@ export function SidePanel({ title, subtitle, actions, close, children, footer }:
           <IconButton icon={X} label="Close" onClick={close} />
         </div>
       </header>
-      <div className="min-h-0 flex-1 space-y-5 overflow-auto px-5 pt-1 pb-6">{children}</div>
+      <div className="min-h-0 flex-1 space-y-5 overflow-auto px-5 pt-1 pb-6 [--under:-0.25rem]">{children}</div>
       {footer && <footer className="border-t border-line px-5 py-3">{footer}</footer>}
     </div>,
     slot,
@@ -483,9 +483,10 @@ export function Loading({ rows = 6 }: { rows?: number }) {
 
 // ---- Tables ----
 
-export function Table({ children, head, cols }: { children: ReactNode; head?: ReactNode; cols?: string[] }) {
+/** `rows` is how many there are in all, when only some of them are drawn. */
+export function Table({ children, head, cols, rows }: { children: ReactNode; head?: ReactNode; cols?: string[]; rows?: number }) {
   return (
-    <table className="w-full table-fixed border-separate border-spacing-0">
+    <table aria-rowcount={rows === undefined ? undefined : rows + 1} className="w-full table-fixed border-separate border-spacing-0">
       {cols && (
         <colgroup>
           {cols.map((c, i) => (
@@ -503,10 +504,12 @@ export function Table({ children, head, cols }: { children: ReactNode; head?: Re
   )
 }
 
-/** `className` gives the column its width; a column with "@max-3xl:hidden" steps aside when the page is narrow. */
+/** A table's head stays in view at the top of what scrolls. `--under` is where that is: a scrolling area sets it to take back the
+ *  space at its own top, where rows would show above the head, and a list with a bar over its head to the height of that bar.
+ *  `className` gives the column its width; a column with "@max-3xl:hidden" steps aside when the page is narrow. */
 export function Th({ children, right, className }: { children?: ReactNode; right?: boolean; className?: string }) {
   return (
-    <th scope="col" className={cx('sticky top-0 z-10 truncate border-b border-line bg-surface px-2 py-2 text-xs font-medium text-muted first:pl-0 last:pr-0', right ? 'text-right' : 'text-left', className)}>
+    <th scope="col" className={cx('sticky top-[var(--under,0px)] z-10 truncate border-b border-line bg-surface px-2 py-2 shadow-[1px_0_0_var(--color-surface),-1px_0_0_var(--color-surface)] text-xs font-medium text-muted first:pl-0 last:pr-0', right ? 'text-right' : 'text-left', className)}>
       {children}
     </th>
   )
@@ -520,8 +523,8 @@ export function Td({ children, right, className, title, colSpan }: { children?: 
   )
 }
 
-/** A table row that opens something. Enter opens it; the up and down arrows move between rows. */
-export function Row({ open, selected, children, className }: { open?: () => void; selected?: boolean; children: ReactNode; className?: string }) {
+/** A table row that opens something. Enter opens it; the up and down arrows move between rows. `index` is its place in a list that is only partly drawn. */
+export function Row({ open, selected, children, className, index, height }: { open?: () => void; selected?: boolean; children: ReactNode; className?: string; index?: number; height?: number }) {
   if (!open) return <tr className={className}>{children}</tr>
   const onClick = (e: MouseEvent) => {
     if (!(e.target as HTMLElement).closest('button, a, input, select, label')) open()
@@ -541,7 +544,7 @@ export function Row({ open, selected, children, className }: { open?: () => void
     }
   }
   return (
-    <tr data-row tabIndex={0} aria-selected={selected} onClick={onClick} onKeyDown={onKeyDown} className={cx('group transition-colors focus-visible:-outline-offset-2', selected ? 'bg-accent-soft [--row:var(--color-accent-soft)]' : 'hover:bg-paper hover:[--row:var(--color-paper)]', '[&>td:first-child]:shadow-[-8px_0_0_var(--row,transparent)] [&>td:last-child]:shadow-[8px_0_0_var(--row,transparent)]', className)}>
+    <tr data-row tabIndex={0} aria-rowindex={index === undefined ? undefined : index + 2} style={{ height }} aria-selected={selected} onClick={onClick} onKeyDown={onKeyDown} className={cx('group transition-colors focus-visible:-outline-offset-2', selected ? 'bg-accent-soft [--row:var(--color-accent-soft)]' : 'hover:bg-paper hover:[--row:var(--color-paper)]', height !== undefined && '[&>td]:py-1', '[&>td:first-child]:shadow-[-8px_0_0_var(--row,transparent)] [&>td:last-child]:shadow-[8px_0_0_var(--row,transparent)]', className)}>
       {children}
     </tr>
   )

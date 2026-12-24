@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use sqlx::{FromRow, SqliteConnection};
 
 use crate::entrypage::{payee_of, DOCUMENT_PAYEE, SET_PAYEE};
-use crate::{not_found, now, MissingFilter, Store, StoreError, StoreResult};
+use crate::{not_found, now, MissingDocument, MissingFilter, Store, StoreError, StoreResult};
 
 const MAX_NAMES: usize = 30;
 
@@ -73,7 +73,7 @@ pub struct Vendor {
     pub spent_cents: i64,
     pub spent_year_cents: i64,
     pub last_date: Option<String>,
-    /// Entries that should have a document and have none.
+    /// Payments to it that are not posted yet and lack their document.
     pub missing: i64,
     pub connection: Option<VendorConnection>,
 }
@@ -87,8 +87,6 @@ pub struct VendorEntry {
     pub accounts: String,
     pub amount_cents: i64,
     pub documents: i64,
-    /// It should have a document and has none.
-    pub missing: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -299,14 +297,11 @@ impl Store {
         .await?)
     }
 
-    /// Which vendor each expense entry belongs to.
-    pub(crate) async fn vendors_by_entry(&self, company_id: i64) -> StoreResult<HashMap<i64, i64>> {
+    /// Which vendor each payment that lacks a document is to, by its memo and the bank's words.
+    pub(crate) async fn vendors_of_missing(&self, company_id: i64, payments: &[MissingDocument]) -> StoreResult<Vec<Option<i64>>> {
         let (rows, names) = self.vendor_rows(company_id).await?;
-        if rows.is_empty() {
-            return Ok(HashMap::new());
-        }
         let index = index_of(&rows, &names);
-        Ok(self.expenses(company_id).await?.iter().filter_map(|e| Some((e.id, index.find(&e.payee(), &e.words())?))).collect())
+        Ok(payments.iter().map(|m| index.find(&payee_of(None, &m.memo, None).0, &format!("{} {}", m.memo, m.bank_description.as_deref().unwrap_or("")))).collect())
     }
 
     /// The vendor a payee's name belongs to, for showing it beside the name.
@@ -321,7 +316,8 @@ impl Store {
         let index = index_of(&rows, &names);
         let connections: Vec<VendorConnection> =
             sqlx::query_as(sqlx::AssertSqlSafe(format!("{CONNECTION} WHERE vendor_id IN (SELECT id FROM vendors WHERE company_id = ?1)"))).bind(company_id).fetch_all(&self.pool).await?;
-        let missing: HashSet<i64> = self.missing_documents(company_id, &MissingFilter { limit: Some(2000), ..Default::default() }).await?.items.iter().map(|m| m.entry_id).collect();
+        let open = self.missing_documents(company_id, &MissingFilter { limit: Some(2000), ..Default::default() }).await?.items;
+        let missing = self.vendors_of_missing(company_id, &open).await?;
         let year_ago = (chrono::Utc::now().date_naive() - chrono::Duration::days(365)).to_string();
         let mut histories: BTreeMap<i64, Vec<VendorEntry>> = BTreeMap::new();
         let mut nobody = Vec::new();
@@ -330,7 +326,6 @@ impl Store {
                 Some(id) => histories.entry(id).or_default().push(VendorEntry {
                     id: e.id,
                     seq: e.seq,
-                    missing: missing.contains(&e.id),
                     entry_date: e.entry_date,
                     memo: e.memo,
                     accounts: e.accounts,
@@ -350,7 +345,7 @@ impl Store {
                     spent_cents: history.iter().map(|e| e.amount_cents).sum(),
                     spent_year_cents: history.iter().filter(|e| e.entry_date > year_ago).map(|e| e.amount_cents).sum(),
                     last_date: history.first().map(|e| e.entry_date.clone()),
-                    missing: history.iter().filter(|e| e.missing).count() as i64,
+                    missing: missing.iter().filter(|m| **m == Some(v.id)).count() as i64,
                     connection: connections.iter().find(|c| c.vendor_id == v.id).cloned(),
                     id: v.id,
                     name: v.name,

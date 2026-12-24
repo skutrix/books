@@ -142,6 +142,9 @@ async fn import_propose_review_post_across_api_and_mcp() {
     let maker = h.token("maker", "maker").await;
     let reviewer = h.token("reviewer", "reviewer").await;
 
+    // Documents are another test's subject: here hosting calls for none.
+    h.api(&ui, "POST", &format!("/companies/{company_id}/documents/rules/{hosting}"), Some(json!({ "needs_document": false }))).await;
+
     // A maker agent imports and proposes over MCP.
     let (is_error, guide) = h.call(&maker, "get_guide", json!({})).await;
     assert!(!is_error && guide["your_role"] == "maker", "{guide}");
@@ -179,8 +182,8 @@ async fn import_propose_review_post_across_api_and_mcp() {
     let balance = |id: i64| balances.as_array().unwrap().iter().find(|r| r["account_id"] == id).unwrap()["balance_cents"].as_i64().unwrap();
     assert_eq!((balance(checking), balance(hosting)), (-2500, 2500));
     let (_, journal) = h.api(&ui, "GET", &format!("/companies/{company_id}/journal?account_id={hosting}"), None).await;
-    assert_eq!(journal.as_array().unwrap().len(), 1);
-    assert_eq!(journal[0]["lines"].as_array().unwrap().len(), 2);
+    assert_eq!((&journal["shown_entries"], journal["entries"].as_array().unwrap().len()), (&json!(1), 1));
+    assert_eq!(journal["entries"][0]["lines"].as_array().unwrap().len(), 2);
     let (_, chain) = h.api(&ui, "GET", &format!("/companies/{company_id}/verify"), None).await;
     assert_eq!(chain["ok"], true);
 
@@ -207,7 +210,7 @@ async fn import_propose_review_post_across_api_and_mcp() {
     assert!(!is_error && from_mcp["assets"] == sheet["assets"], "{from_mcp}");
 
     // The owner reverses an entry the way the Ledger page does: propose, then approve.
-    let entry_id = journal[0]["id"].as_i64().unwrap();
+    let entry_id = journal["entries"][0]["id"].as_i64().unwrap();
     let (status, reversal) = h.api(&ui, "POST", &format!("/journal/{entry_id}/reverse"), Some(json!({ "rationale": "not ours" }))).await;
     assert_eq!(status, StatusCode::OK, "{reversal}");
     let (status, posted) = h.api(&ui, "POST", &format!("/proposals/{}/approve", reversal["id"]), Some(json!({ "note": "not ours" }))).await;
@@ -232,6 +235,10 @@ async fn import_propose_review_post_across_api_and_mcp() {
     let (is_error, summary) = h.call(&maker, "import_bank_csv", json!({ "bank_account_id": stripe["id"], "filename": "s.csv", "csv_text": stripe_csv })).await;
     assert!(!is_error && summary["new_transactions"] == 2, "{summary}");
     let (_, lines) = h.api(&ui, "GET", &format!("/companies/{company_id}/bank-transactions?bank_account_id={}", stripe["id"]), None).await;
+    let (_, page) = h.api(&ui, "GET", &format!("/companies/{company_id}/bank-accounts/{}/lines?view=posted&skip=0&limit=1", stripe["id"]), None).await;
+    let all: Vec<&str> = lines.as_array().unwrap().iter().filter_map(|l| l["status"].as_str()).collect();
+    assert_eq!(page["posted"], all.iter().filter(|s| ["posted", "matched"].contains(s)).count());
+    assert_eq!(page["review"], all.iter().filter(|s| ["uncategorized", "pending"].contains(s)).count());
     assert_eq!(lines.as_array().unwrap().len(), 2);
     let charge = lines.as_array().unwrap().iter().find(|t| t["amount_cents"] == 2000).unwrap()["id"].as_i64().unwrap();
 
@@ -440,32 +447,39 @@ async fn documents_are_uploaded_read_and_attached_across_api_and_mcp() {
     let (status, detail) = h.api(&ui, "POST", &format!("/companies/{c}/document-links/{link}/remove"), Some(json!({ "note": "wrong month" }))).await;
     assert_eq!((status, &detail["attached_to"]), (StatusCode::OK, &json!(0)), "{detail}");
 
-    // The receipt is still on the line, so the entry is covered; with that taken off too it is missing its document.
-    assert_eq!(h.api(&ui, "GET", &format!("/companies/{c}/documents/missing"), None).await.1["count"], 0);
+    // With every document taken off, a posted entry is still settled: it is not listed as missing one.
     let (_, kept) = h.api(&ui, "GET", &format!("/companies/{c}/documents/{}", receipt["id"]), None).await;
     h.api(&ui, "POST", &format!("/companies/{c}/document-links/{}/remove", kept["links"][0]["id"]), Some(json!({ "note": "a test receipt" }))).await;
-    // The owner can say that this one entry needs none, or that the account never does.
-    let (_, missing) = h.api(&ui, "GET", &format!("/companies/{c}/documents/missing"), None).await;
-    assert!(missing["count"] == 1 && missing["items"][0]["entry_id"] == entry && missing["items"][0]["possible_documents"] == 1, "{missing}");
-    let (is_error, listed) = h.call(&maker, "list_missing_documents", json!({ "text": "debit" })).await;
+    assert_eq!(h.api(&ui, "GET", &format!("/companies/{c}/documents/missing"), None).await.1["count"], 0);
+    // An open payment is, and the reviewer may not post it. The invoice kept with its amount in it is counted, not attached.
+    let open = "Date,Description,Amount,Reference\n03/20/2026,DEBIT CARD PURCHASE CORNER,-67.95,R77\n";
+    let bank = h.api(&ui, "GET", &format!("/companies/{c}/bank-accounts"), None).await.1[0]["id"].clone();
+    let (is_error, added) = h.call(&maker, "import_bank_csv", json!({ "bank_account_id": bank, "filename": "open.csv", "csv_text": open })).await;
+    assert!(!is_error && added["new_transactions"] == 1, "{added}");
+    let (_, lines) = h.call(&maker, "list_bank_transactions", json!({ "status": "uncategorized" })).await;
+    let waiting = lines.as_array().unwrap().iter().find(|t| t["amount_cents"] == -6795 && t["description"].as_str().unwrap().contains("CORNER")).unwrap()["id"].clone();
+    let (_, p) = h.call(&maker, "propose_categorization", json!({ "bank_transaction_id": waiting, "account_id": account("6000"), "rationale": "as described" })).await;
+    assert_eq!(p["waits_for_document"], true, "{p}");
+    let (is_error, refused) = h.call(&reviewer, "approve_proposal", json!({ "proposal_id": p["id"] })).await;
+    assert!(is_error && refused.to_string().contains("no invoice or receipt"), "{refused}");
+    let (_, missing) = h.api(&ui, "GET", &format!("/companies/{c}/documents/missing?text=corner"), None).await;
+    assert!(missing["count"] == 1 && missing["items"][0]["proposal_id"] == p["id"] && missing["items"][0]["possible_documents"] == 1, "{missing}");
+    let (is_error, listed) = h.call(&maker, "list_missing_documents", json!({ "text": "corner" })).await;
     assert!(!is_error && listed["count"] == 1, "{listed}");
     // What to fetch with the browser, and the refusal to read downloads outside a fetch run or to start one as an agent.
     let (is_error, targets) = h.call(&maker, "list_fetch_targets", json!({})).await;
-    assert!(!is_error && targets[0]["entries"][0]["entry_id"] == entry, "{targets}");
+    assert!(!is_error && targets.as_array().unwrap().iter().any(|t| t["entries"].as_array().unwrap().iter().any(|e| e["proposal_id"] == p["id"])), "{targets}");
     assert!(h.call(&maker, "collect_downloads", json!({})).await.0);
     let chat = h.token("interactive", "chat").await;
     assert!(h.call(&chat, "request_job", json!({ "job": "fetch" })).await.0);
     let (status, shown) = h.api(&ui, "GET", &format!("/companies/{c}/documents/fetch-targets"), None).await;
-    assert!(status == StatusCode::OK && shown["targets"].as_array().unwrap().len() == 1 && shown["downloads_folder"].is_string(), "{shown}");
-    let waive = json!({ "entry_id": entry, "note": "paid in cash, no receipt was given" });
-    assert_eq!(h.api(&maker, "POST", &format!("/companies/{c}/documents/waivers"), Some(waive.clone())).await.0, StatusCode::FORBIDDEN);
-    let (status, waivers) = h.api(&ui, "POST", &format!("/companies/{c}/documents/waivers"), Some(waive)).await;
-    assert!(status == StatusCode::OK && waivers[0]["entry_id"] == entry, "{waivers}");
-    assert_eq!(h.api(&ui, "GET", &format!("/companies/{c}/documents/missing"), None).await.1["count"], 0);
-    h.api(&ui, "POST", &format!("/companies/{c}/documents/waivers/{entry}/remove"), None).await;
+    assert!(status == StatusCode::OK && !shown["targets"].as_array().unwrap().is_empty() && shown["downloads_folder"].is_string(), "{shown}");
+    // The owner can say that an account calls for none. Then the reviewer may post it.
     let (status, rules) = h.api(&ui, "POST", &format!("/companies/{c}/documents/rules/{}", account("6000")), Some(json!({ "needs_document": false }))).await;
     assert!(status == StatusCode::OK && rules.as_array().unwrap().iter().any(|r| r["code"] == "6000" && r["needs_document"] == false && r["set_by_owner"] == true), "{rules}");
-    assert_eq!(h.api(&ui, "GET", &format!("/companies/{c}/documents/missing"), None).await.1["count"], 0);
+    assert_eq!(h.api(&ui, "GET", &format!("/companies/{c}/documents/missing?text=corner"), None).await.1["count"], 0);
+    let (is_error, posted) = h.call(&reviewer, "approve_proposal", json!({ "proposal_id": p["id"] })).await;
+    assert!(!is_error && posted["status"] == "posted", "{posted}");
 
     // Only the owner deletes a document, with a reason. The file and its rows go; what it was stays on record.
     let delete = format!("/companies/{c}/documents/{}/delete", receipt["id"]);

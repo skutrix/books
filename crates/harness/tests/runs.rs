@@ -97,7 +97,12 @@ async fn automatic_maker_then_reviewer_post_the_imported_lines() {
     assert!(store.authenticate(token).await.unwrap().is_none(), "run tokens are revoked when the run ends");
     assert!(!w.runs_dir().join(format!("run-{}", maker_run.id)).exists());
 
-    // Second pass: the reviewer, a different run, approves them.
+    // Both are expenses without a document, which a reviewer cannot post, so no run is spent on them.
+    assert_eq!(w.harness.tick().await.unwrap(), 0);
+    let other = store.accounts(w.company).await.unwrap().into_iter().find(|a| a.code == "6900").unwrap().id;
+    store.set_document_rule(&w.owner, w.company, other, Some(false)).await.unwrap();
+
+    // Second pass, now that the account calls for none: the reviewer, a different run, approves them.
     assert_eq!(w.harness.tick().await.unwrap(), 1);
     let runs = store.job_runs(&w.owner, w.company, 10).await.unwrap();
     let review_run = &runs[0];

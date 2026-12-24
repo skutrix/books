@@ -97,7 +97,7 @@ async fn a_period_is_exported_with_its_files_in_folders() {
     // The workbook opens, has its sheets, links to the file, and carries February into the opening balances.
     let mut book = zip::ZipArchive::new(std::io::Cursor::new(read(&mut zip, expected[0]))).unwrap();
     let sheets = String::from_utf8(read(&mut book, "xl/workbook.xml")).unwrap();
-    for sheet in ["Summary", "Journal", "General ledger", "Trial balance", "Profit and loss", "Balance sheet", "Bank lines", "Reconciliations", "Documents", "Attachments", "Missing documents", "Approvals", "Accounts", "Banks and platforms", "Vendors", "Rules"] {
+    for sheet in ["Summary", "Journal", "General ledger", "Trial balance", "Profit and loss", "Balance sheet", "Bank lines", "Reconciliations", "Documents", "Attachments", "Without a document", "Approvals", "Accounts", "Banks and platforms", "Vendors", "Rules"] {
         assert!(sheets.contains(&format!("name=\"{sheet}\"")), "{sheet}");
     }
     let lines = String::from_utf8(read(&mut book, "xl/worksheets/sheet2.xml")).unwrap();
