@@ -200,7 +200,10 @@ impl Live {
 
     /// Puts a question to the owner and returns its number.
     pub fn ask(&self, by: &Actor, new: NewAsk) -> StoreResult<u64> {
-        self.need_window()?;
+        // The app opens its window for a question. A server without the app has none to open.
+        if self.0.shell.is_none() {
+            self.need_window()?;
+        }
         if new.question.trim().is_empty() {
             return invalid("the question is empty");
         }
@@ -235,11 +238,11 @@ impl Live {
             id
         };
         self.asks_changed();
-        if let Some(path) = page {
+        if let Some(path) = page.clone() {
             let _ = self.0.events.send(Event::Open { path, note: None, by: name_of(by) });
         }
         if let Some(shell) = &self.0.shell {
-            shell.call_owner();
+            shell.call_owner(page.as_deref());
         }
         Ok(id)
     }

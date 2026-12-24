@@ -94,7 +94,7 @@ If you are an interactive chat session
 - To bring books over from another system: propose_account for each account that is missing, have those reviewed, then send the history with propose_journal_batch and have that reviewed. Afterwards compare trial_balance with the source's own totals and report any difference.
 
 - When the owner does not want certain mail in the books, such as test invoices or offers, ignore_mail stops documents being taken from it. Deleting those already kept is the owner's: Documents, where it stands \"Set aside\", lets them delete many at once.
-- In the app's window you can also guide the owner: get_view tells what they have open, show_page opens what you are talking about, and ask_owner asks them something and waits for the answer or for what they do. The app's pages update by themselves.
+- In the app's window you can also guide the owner: get_view tells what they have open, show_page opens what you are talking about, and ask_owner asks them something and waits for the answer or for what they do. A closed window is opened for a question; get_view and show_page say when it is closed. The app's pages update by themselves.
 
 If you are a reviewer
 1. list_proposals with status 'proposed', then get_proposal for each.
@@ -731,7 +731,7 @@ const TOOLS: &[ToolSpec] = &[
     ToolSpec {
         name: "ask_owner",
         needs: Action::Guide,
-        description: "Ask the owner something in the app, with buttons, and wait for the answer. Use it when you cannot go on without them: they have to sign in to a site in the browser, choose between things, or do something in the app. It returns status 'answered' with their answer, 'done' when what you were waiting for has happened, 'dismissed' or 'no_answer', or 'waiting' after a while: then call wait_for_owner. An answer here approves nothing in the books; proposals are decided on their own page.",
+        description: "Ask the owner something in the app, with buttons, and wait for the answer. If its window is closed, it is opened. Use it when you cannot go on without them: they have to sign in to a site in the browser, choose between things, or do something in the app. It returns status 'answered' with their answer, 'done' when what you were waiting for has happened, 'dismissed' or 'no_answer', or 'waiting' after a while: then call wait_for_owner. An answer here approves nothing in the books; proposals are decided on their own page.",
         schema: || object(json!({
             "question": { "type": "string", "description": "One plain sentence, such as \"Sign in to Cloudflare in the browser tab I opened, then press Ready.\"" },
             "detail": { "type": "string", "description": "What helps them answer, in a sentence or two." },

@@ -23,7 +23,7 @@ export function PayeePicker({ company, value, onPick, none, disabled }: { compan
         ...(value && !known ? [{ value: `name:${value}`, label: value }] : []),
         ...vendors.map((v) => ({ value: `name:${v.name}`, label: v.name, search: v.names.join(' '), detail: v.entries > 0 ? count(v.entries, 'expense') : undefined })),
       ]}
-      value={value ? `name:${value}` : undefined}
+      value={value ? `name:${value}` : ''}
       onPick={(picked) => {
         const name = picked === 'none' ? '' : picked.slice('name:'.length)
         onPick(name, vendors.find((v) => v.name === name)?.account_id ?? null)

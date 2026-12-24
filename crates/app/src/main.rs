@@ -8,6 +8,7 @@
 
 mod books;
 mod update;
+mod window;
 
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -18,15 +19,8 @@ use skutrix_books_server::folder::{InUse, Install, Shell};
 use skutrix_books_server::{port, start, Config, Running};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
-use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
-
-fn show_main_window(app: &AppHandle) {
-    if let Some(window) = app.get_webview_window("main") {
-        let _ = window.show();
-        let _ = window.unminimize();
-        let _ = window.set_focus();
-    }
-}
+use tauri::{AppHandle, Manager, RunEvent, WindowEvent};
+use window::Desk;
 
 /// Runs something on the main thread, where system dialogs belong, and waits for it.
 fn on_main<T: Send + 'static>(app: &AppHandle, f: impl FnOnce(&AppHandle) -> T + Send + 'static) -> Option<T> {
@@ -101,18 +95,8 @@ impl Shell for Desktop {
         });
     }
 
-    fn call_owner(&self) {
-        let app = self.0.clone();
-        let _ = self.0.run_on_main_thread(move || {
-            let Some(window) = app.get_webview_window("main") else { return };
-            // Closed to the tray, the question would not be seen. Otherwise the window only asks to be looked at.
-            if !window.is_visible().unwrap_or(true) {
-                let _ = window.show();
-            }
-            if !window.is_focused().unwrap_or(false) {
-                let _ = window.request_user_attention(Some(tauri::UserAttentionType::Informational));
-            }
-        });
+    fn call_owner(&self, page: Option<&str>) {
+        window::call(&self.0, page);
     }
 
     fn reveal(&self, path: &Path) -> Result<(), String> {
@@ -212,7 +196,7 @@ fn main() {
     tracing_subscriber::fmt().with_env_filter(skutrix_books_server::log_filter(std::env::var("RUST_LOG").ok())).init();
 
     tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_main_window(app)))
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| window::show(app)))
         .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             let running = match open_books(app.handle()) {
@@ -224,49 +208,39 @@ fn main() {
                 }
             };
 
-            // Hand the UI its API address and token before any page script runs.
             let bootstrap = serde_json::json!({ "apiBase": format!("http://{}", running.addr), "token": running.ui_token });
-            WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
-                .title("Skutrix Books")
-                .inner_size(1280.0, 860.0)
-                .min_inner_size(900.0, 600.0)
-                .initialization_script(format!("window.__SKUTRIX_BOOKS__ = {bootstrap};"))
-                .on_new_window(|url, _| {
-                    // A link to a site opens in the owner's own browser; nothing else opens a window.
-                    if matches!(url.scheme(), "https" | "http") {
-                        // Explorer takes what follows a comma as an option of its own.
-                        let _ = open_outside(std::ffi::OsStr::new(&url.as_str().replace(',', "%2C")));
-                    }
-                    tauri::webview::NewWindowResponse::Deny
-                })
-                .build()?;
+            app.manage(running);
+            app.manage(Desk::new(&bootstrap));
+            window::start(app.handle())?;
 
             let open = MenuItem::with_id(app, "open", "Open Skutrix Books", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&open, &quit])?;
             let mut tray = TrayIconBuilder::new().tooltip("Skutrix Books").menu(&menu).on_menu_event(|app, event| match event.id.as_ref() {
-                "open" => show_main_window(app),
-                "quit" => {
-                    stop(app);
-                    app.exit(0)
-                }
+                "open" => window::show(app),
+                "quit" => window::quit(app),
                 _ => {}
             });
             if let Some(icon) = app.default_window_icon() {
                 tray = tray.icon(icon.clone());
             }
             tray.build(app)?;
-
-            app.manage(running);
             Ok(())
         })
         .on_window_event(|window, event| {
-            // Closing the window hides it; Quit in the tray menu exits.
+            // Closing the window leaves the app in the tray; Quit in the tray menu exits.
             if let WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
                 let _ = window.hide();
+                window::closed(window.app_handle());
             }
         })
-        .run(tauri::generate_context!())
-        .expect("failed to run Skutrix Books");
+        .build(tauri::generate_context!())
+        .expect("failed to run Skutrix Books")
+        .run(|_, event| {
+            // Without a code nobody asked to quit: the closed window was let go, and it was the last one.
+            if let RunEvent::ExitRequested { code: None, api, .. } = event {
+                api.prevent_exit();
+            }
+        });
 }

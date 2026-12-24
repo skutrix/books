@@ -55,6 +55,13 @@ pub fn say(window: Option<&WebviewWindow>, title: &str, text: &str) {
     message(window, MessageLevel::Warning, title, text, MessageButtons::Ok);
 }
 
+/// Asks before the app ends with something unsaved in its window.
+pub fn quit_anyway(window: &WebviewWindow) -> bool {
+    let buttons = MessageButtons::OkCancelCustom("Quit without saving".into(), "Go back".into());
+    let text = "Something in the window is not saved. It is lost when you quit.";
+    agreed(message(Some(window), MessageLevel::Warning, "Quit without saving?", text, buttons), "Quit without saving")
+}
+
 pub fn pick(window: Option<&WebviewWindow>, title: &str, start: Option<&Path>) -> Option<PathBuf> {
     let mut dialog = FileDialog::new().set_title(title);
     if let Some(start) = start {
