@@ -9,9 +9,9 @@ if ($PSVersionTable.PSVersion -lt [version]'7.4') { throw 'This needs PowerShell
 $root = (Resolve-Path "$PSScriptRoot/../..").Path
 $key = Join-Path $Folder 'skutrix-books-update.key'
 $new = -not (Test-Path $key)
-$password = Read-Host -MaskInput ($new ? 'Choose a password for the new key (12 characters or more)' : 'Password of the key')
+$password = Read-Host -MaskInput ($new ? 'Choose a password for the new key (8 characters or more)' : 'Password of the key')
 if ($new) {
-    if ($password.Length -lt 12) { throw 'Use 12 characters or more. Nothing was made.' }
+    if ($password.Length -lt 8) { throw 'Use 8 characters or more. Nothing was made.' }
     if ((Read-Host -MaskInput 'The same password again') -cne $password) { throw 'The passwords differ. Nothing was made.' }
 }
 

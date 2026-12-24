@@ -1,6 +1,10 @@
 name: Contributor terms
 
-# Fails until the author ticks the box in the pull request's description that accepts the contributor terms.
+# `main` asks for a check named "Contributor terms". The job below has that name only once the author has ticked the box in
+# the pull request's description that accepts the terms. A bot need not. Until then GitHub shows the check as waiting and
+# blocks the merge, without a failed run.
+#
+# Do not skip the job with `if` instead: GitHub counts a skipped check as passed, and would allow the merge.
 on:
   pull_request:
     types: [opened, edited, reopened, synchronize]
@@ -9,17 +13,7 @@ permissions: {}
 
 jobs:
   accepted:
-    name: Contributor terms
-    if: github.event.pull_request.user.type != 'Bot'
+    name: ${{ (github.event.pull_request.user.type == 'Bot' || contains(github.event.pull_request.body, '- [x] I accept the contributor terms')) && 'Contributor terms' || 'To do - tick the contributor terms in the description' }}
     runs-on: ubuntu-latest
     steps:
-      # The description is untrusted text: it reaches the script as a variable, never as part of it.
-      - env:
-          BODY: ${{ github.event.pull_request.body }}
-        run: |
-          if printf '%s' "$BODY" | grep -qiE '^- \[x\] I accept the contributor terms'; then
-            echo "Accepted."
-          else
-            echo "::error::Tick \"I accept the contributor terms\" in the description. See CONTRIBUTING.md."
-            exit 1
-          fi
+      - run: echo "The name of this job says whether the terms are accepted. See CONTRIBUTING.md."
