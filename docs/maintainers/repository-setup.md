@@ -22,7 +22,7 @@ Development before the first release happened in private. The public history sta
 - [ ] Pull requests: squash merging only, delete branches after merging
 
 **Rules, for `main`**
-- [ ] Require a pull request, and the checks `CI` and `Contributor terms`. The second runs only once the author ticks the box, and blocks the merge until then
+- [ ] Require a pull request, and the checks `CI` and `Contributor terms`. The second appears only once the author ticks the box, and blocks the merge until then
 - [ ] Require linear history. Block force pushes and deletion
 - [ ] Require code-owner review once a second person can merge
 
