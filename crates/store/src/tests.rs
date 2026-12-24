@@ -835,6 +835,92 @@ async fn an_account_register_narrows_by_date_amount_side_and_words() {
 }
 
 #[tokio::test]
+async fn every_bank_line_is_counted_and_can_be_reached_however_many_there_are() {
+    let f = fixture().await;
+    let mut csv = String::from("Date,Description,Amount,Reference\n");
+    for n in 0..1200 {
+        let day = NaiveDate::from_ymd_opt(2023, 1, 1).unwrap() + chrono::Duration::days(n);
+        csv += &format!("{},PURCHASE {n},-{}.00,R{n}\n", day.format("%m/%d/%Y"), n + 1);
+    }
+    csv += "12/31/2022,REFUND,7.00,R-IN\n";
+    f.store.import_bank_csv(&f.maker, f.company, f.bank, "long.csv", &csv, &CsvOptions::default()).await.unwrap();
+    let show = |view: &'static str, filter: RegisterFilter, limit: i64| {
+        let f = &f;
+        async move { f.store.bank_lines(f.company, f.bank, view, &filter, limit).await.unwrap() }
+    };
+
+    let newest = show("review", RegisterFilter::default(), 100).await;
+    assert_eq!((newest.review, newest.posted, newest.excluded, newest.shown_lines, newest.lines.len()), (1201, 0, 0, 1201, 100));
+    assert_eq!(newest.months.iter().map(|m| m.lines).sum::<i64>(), 1201);
+    assert_eq!((newest.months[0].month.as_str(), newest.months.last().unwrap().month.as_str()), ("2026-04", "2022-12"));
+    // The parts follow on from each other, down to the oldest line.
+    let second = show("review", RegisterFilter { skip: 100, ..Default::default() }, 100).await;
+    assert!(second.lines[0].posted_date < newest.lines[99].posted_date);
+    let last = show("review", RegisterFilter { skip: 1200, ..Default::default() }, 100).await;
+    assert_eq!((last.lines.len(), last.lines[0].description.as_str()), (1, "REFUND"));
+
+    // Filters look through all of the lines, and leave the counts of the views alone.
+    let january = RegisterFilter { from: NaiveDate::from_ymd_opt(2023, 1, 1), to: NaiveDate::from_ymd_opt(2023, 1, 31), ..Default::default() };
+    let january = show("review", january, 100).await;
+    assert_eq!((january.shown_lines, january.review, january.shown_total_cents), (31, 1201, -49_600));
+    let incoming = show("review", RegisterFilter { side: Some("debit".into()), ..Default::default() }, 100).await;
+    assert_eq!((incoming.shown_lines, incoming.lines[0].amount_cents), (1, 700));
+    let by_amount = show("review", RegisterFilter { text: Some("$1,150.00".into()), ..Default::default() }, 100).await;
+    assert_eq!(by_amount.lines.iter().map(|t| t.description.as_str()).collect::<Vec<_>>(), ["PURCHASE 1149"]);
+
+    f.store.exclude_bank_transaction(&f.human, f.company, last.lines[0].id, Some("a duplicate")).await.unwrap();
+    let excluded = show("excluded", RegisterFilter::default(), 100).await;
+    assert_eq!((excluded.review, excluded.excluded, excluded.lines.len()), (1200, 1, 1));
+    assert!(f.store.bank_lines(f.company, f.bank, "hidden", &RegisterFilter::default(), 100).await.is_err());
+    assert!(f.store.bank_lines(f.company + 1, f.bank, "review", &RegisterFilter::default(), 100).await.unwrap().lines.is_empty());
+}
+
+#[tokio::test]
+async fn listing_bank_lines_does_not_read_the_whole_journal_for_each() {
+    let f = fixture().await;
+    let plan: Vec<(i64, i64, i64, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!("EXPLAIN QUERY PLAN {}", crate::bank::BANK_TRANSACTIONS_SQL)))
+        .bind(f.company)
+        .bind(None::<String>)
+        .bind(None::<i64>)
+        .bind(-1)
+        .bind(f.bank)
+        .fetch_all(&f.store.pool)
+        .await
+        .unwrap();
+    // A step that only names what it looks through reads all of it.
+    let steps: Vec<&str> = plan.iter().map(|step| step.3.as_str()).collect();
+    assert!(steps.iter().any(|step| step.contains("journal_entries_by_bank_line")) && !steps.contains(&"SEARCH x"), "{steps:#?}");
+}
+
+#[tokio::test]
+async fn the_journal_is_read_by_day_and_narrowed_across_all_entries() {
+    let f = fixture().await;
+    post(&f, "2026-02-05", "Hosting February", f.hosting, f.checking, 2500).await;
+    post(&f, "2026-02-10", "Customer payment", f.checking, f.sales, 9900).await;
+    // Posted last, but the oldest day.
+    post(&f, "2026-01-05", "Hosting January", f.hosting, f.checking, 2500).await;
+    let show = |account: Option<i64>, filter: RegisterFilter| {
+        let f = &f;
+        async move { f.store.journal_page(f.company, account, &filter, 100).await.unwrap() }
+    };
+    let memos = |page: &crate::JournalPage| page.entries.iter().map(|e| e.memo.clone()).collect::<Vec<_>>();
+
+    let all = show(None, RegisterFilter::default()).await;
+    assert_eq!(memos(&all), ["Customer payment", "Hosting February", "Hosting January"]);
+    assert_eq!(all.months.iter().map(|m| (m.month.as_str(), m.lines)).collect::<Vec<_>>(), [("2026-02", 2), ("2026-01", 1)]);
+    assert_eq!(all.entries[0].lines.len(), 2);
+    assert_eq!(memos(&show(None, RegisterFilter { skip: 2, ..Default::default() }).await), ["Hosting January"]);
+
+    let hosting = show(Some(f.hosting), RegisterFilter::default()).await;
+    assert_eq!((hosting.all_entries, hosting.shown_entries), (3, 2));
+    assert_eq!(memos(&show(None, RegisterFilter { text: Some("january hosting".into()), ..Default::default() }).await), ["Hosting January"]);
+    assert_eq!(memos(&show(None, RegisterFilter { text: Some("#2".into()), ..Default::default() }).await), ["Customer payment"]);
+    assert_eq!(memos(&show(None, RegisterFilter { text: Some("99.00".into()), ..Default::default() }).await), ["Customer payment"]);
+    let february = RegisterFilter { from: NaiveDate::from_ymd_opt(2026, 2, 1), to: NaiveDate::from_ymd_opt(2026, 2, 28), ..Default::default() };
+    assert_eq!(show(None, february).await.shown_entries, 2);
+}
+
+#[tokio::test]
 async fn documents_are_kept_once_unchanged_and_attached_as_evidence() {
     let f = fixture().await;
     let entry = post(&f, "2026-03-02", "Domain name", f.hosting, f.checking, 1200).await;

@@ -6,7 +6,7 @@ import { ExportPanel } from '../exporting'
 import { day, isoDay, today } from '../format'
 import { go, keep, useKept } from '../router'
 import { Button, cx, ErrorNote, Input, Loading, Notice, PageTitle, Select, Tabs } from '../ui'
-import { NO_FILTER } from './AccountPage'
+import { NO_FILTER } from '../recordfilter'
 
 type Period = { preset: string; from: string; to: string }
 type Range = { from: string; to: string }

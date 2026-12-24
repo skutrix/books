@@ -39,9 +39,9 @@ use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, S
 use sqlx::{SqliteConnection, SqlitePool};
 use tokio::sync::watch;
 
-pub use bank::ImportSummary;
+pub use bank::{BankLines, ImportSummary};
 pub use jobs::{JobOverview, JobRun, JobSetting, JobSettingPatch, StartedRun};
-pub use journal::ChainReport;
+pub use journal::{ChainReport, JournalPage};
 pub use reconcile::{MatchCandidate, Reconciliation, ReconciliationReport, UnclearedLine};
 pub use models::*;
 pub use setup::{LedgerAccount, TokenInfo, TokenRequest};
@@ -57,7 +57,7 @@ pub use position::{Position, PositionProblem};
 pub use intake::{DocumentCandidate, DocumentHit, DocumentSearch, IntakeOptions, IntakeOutcome, Rejection, MATCH_DAYS};
 pub use mailbox::{MailIgnore, Mailbox, MailboxCheck, MailboxMessage, NewMailbox};
 pub use missing::{AccountDocumentRule, MissingDocument, MissingFilter, MissingReport, Waiver};
-pub use register::{AccountRegister, RegisterFilter, RegisterLine};
+pub use register::{AccountRegister, MonthCount, RegisterFilter, RegisterLine};
 pub use statements::{ReadingFacts, StatementOutcome};
 pub use stmtcheck::{StatementCheck, StatementFinding};
 pub use vendors::{Vendor, VendorConnection, VendorDraft, VendorEntry, VendorPage, VendorSuggestion, Vendors};

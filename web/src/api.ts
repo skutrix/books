@@ -410,6 +410,17 @@ export type BankTransaction = {
   entry_id: number | null
 }
 
+/** A part of one bank account's lines, with how many there are in each view. */
+export type BankLines = {
+  review: number
+  posted: number
+  excluded: number
+  shown_lines: number
+  shown_total_cents: number
+  months: MonthCount[]
+  lines: BankTransaction[]
+}
+
 export type AccountConnection = {
   credential_hint: string
   credential_warning: string | null
@@ -537,6 +548,9 @@ export type RegisterLine = {
   balance_cents: number
 }
 
+/** How many of a list's records fall in a month, such as 2026-11. */
+export type MonthCount = { month: string; lines: number }
+
 export type AccountRegister = {
   account: Account
   balance_cents: number
@@ -545,6 +559,7 @@ export type AccountRegister = {
   shown_total_cents: number
   shown_debits_cents: number
   shown_credits_cents: number
+  months: MonthCount[]
   lines: RegisterLine[]
 }
 
@@ -660,6 +675,8 @@ export type JournalEntry = {
   reversed_by_entry_id: number | null
   lines: { line_no: number; account_id: number; account_code: string; account_name: string; amount_cents: number; memo: string }[]
 }
+
+export type JournalPage = { all_entries: number; shown_entries: number; months: MonthCount[]; entries: JournalEntry[] }
 
 export type TrialBalanceRow = { account_id: number; code: string; name: string; type: AccountType; balance_cents: number }
 

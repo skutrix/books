@@ -1,19 +1,21 @@
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { ArrowRight, BookOpen, CircleCheck, CircleDashed, Ellipsis, EyeOff, Hourglass, Landmark, Link2, PlugZap, Plus, RefreshCw, SearchX, Tag, Unlink, Upload, type LucideIcon } from 'lucide-react'
-import { useEffect, useState, type ReactNode } from 'react'
-import { api, money, type Account, type BankAccount, type BankTransaction, type Company, type MatchCandidate, type ProposalDetail, type TrialBalanceRow } from '../api'
+import { useEffect, useState } from 'react'
+import { api, money, type Account, type BankAccount, type BankLines, type BankTransaction, type Company, type MatchCandidate, type ProposalDetail, type TrialBalanceRow } from '../api'
 import { freeCode, KINDS } from '../chart'
 import { AccountPicker, Combobox } from '../combobox'
 import { ConnectionTrouble, useConnection, useSource } from '../connection'
 import { Evidence } from '../evidence'
-import { day, toCents, when } from '../format'
+import { day, when } from '../format'
 import { BalanceCheck } from '../reconcile'
 import { ImportPanel } from '../importing'
+import { LongList, ROW, useLongList } from '../longlist'
+import { filterQuery, RecordFilterBar, useRecordFilter } from '../recordfilter'
 import { useRefresh } from '../refresh'
 import { go, goBack, useKept } from '../router'
 import { Statements } from '../statements'
 import { useNotify } from '../undo'
-import { Amount, Button, Clip, cx, Empty, ErrorNote, Facts, Field, Input, Loading, Menu, Notice, PageTitle, Row, Section, Segmented, Select, SidePanel, State, Table, Tabs, Td, Th, Two } from '../ui'
+import { Amount, Button, Clip, cx, Empty, ErrorNote, Facts, Field, Input, Loading, Menu, Notice, PageTitle, Row, Section, Segmented, Select, SidePanel, State, Tabs, Td, Th, Two } from '../ui'
 
 function NewAccount({ company, accounts, banks, close }: { company: Company; accounts: Account[]; banks: BankAccount[]; close?: () => void }) {
   const refresh = useRefresh()
@@ -330,27 +332,62 @@ function TransactionPanel({ company, bank, txn: t, accounts, close, done }: { co
 }
 
 const VIEWS = [
-  { id: 'review', label: 'For review', statuses: ['uncategorized', 'pending'], empty: 'Every imported line is in the books.' },
-  { id: 'posted', label: 'Posted', statuses: ['posted', 'matched'], empty: 'No line of this account is in the books yet.' },
-  { id: 'excluded', label: 'Excluded', statuses: ['excluded'], empty: 'Nothing is excluded. Exclude a line that does not belong in the books, such as a duplicate.' },
+  { id: 'review', label: 'For review', empty: 'Every imported line is in the books.' },
+  { id: 'posted', label: 'Posted', empty: 'No line of this account is in the books yet.' },
+  { id: 'excluded', label: 'Excluded', empty: 'Nothing is excluded. Exclude a line that does not belong in the books, such as a duplicate.' },
 ] as const
 
-function Lines({ company, bank, accounts, rows, empty, searching }: { company: Company; bank: BankAccount; accounts: Account[]; rows: BankTransaction[]; empty: ReactNode; searching: boolean }) {
-  const [selected, setSelected] = useState<number | null>(null)
-  const at = rows.findIndex((t) => t.id === selected)
-  const open = rows[at]
-  // Dealing with one line brings up the next that needs something.
+/** `waiting` are the account's lines that nobody has dealt with, newest first. */
+function Lines({ company, bank, accounts, waiting, view, change }: { company: Company; bank: BankAccount; accounts: Account[]; waiting: BankTransaction[]; view: (typeof VIEWS)[number]; change: (view: string) => void }) {
+  const [filter, setFilter] = useRecordFilter(`bank.${bank.id}.filter`)
+  const [selected, setSelected] = useState<{ id: number; index: number | null } | null>(null)
+  const query = filterQuery(filter)
+  const list = useLongList<BankLines, BankTransaction>({
+    name: ['bank-transactions', company.id, bank.id, 'lines'],
+    path: `/companies/${company.id}/bank-accounts/${bank.id}/lines?view=${view.id}${query && `&${query}`}`,
+    total: (a) => a.shown_lines,
+    rows: (a) => a.lines,
+    keep: selected?.index,
+  })
+  const answer = list.answer
+  const loaded = list.loaded()
+  const open = selected && (loaded.find((l) => l.row.id === selected.id)?.row ?? (view.id === 'review' ? waiting.find((t) => t.id === selected.id) : undefined))
+  // Dealing with one line brings up the next that needs something: further down, else back at the top, else one that was not read yet.
   const next = () => {
-    const after = [...rows.slice(at + 1), ...rows.slice(0, at)].find((t) => t.status === 'uncategorized')
-    setSelected(after?.id ?? null)
+    const at = loaded.findIndex((l) => l.row.id === selected?.id)
+    const needs = (t: BankTransaction) => t.status === 'uncategorized' && t.id !== selected?.id
+    const after = loaded.slice(at + 1).find((l) => needs(l.row)) ?? loaded.find((l) => needs(l.row))
+    const unread = query ? undefined : waiting.find(needs)
+    setSelected(after ? { id: after.row.id, index: after.index } : unread ? { id: unread.id, index: null } : null)
   }
-  if (rows.length === 0) return <Empty icon={searching ? SearchX : CircleCheck}>{searching ? 'No transactions match.' : empty}</Empty>
   return (
     <>
+      <BankTabs
+        value={view.id}
+        change={(to) => {
+          setSelected(null)
+          change(to)
+        }}
+        counts={answer}
+      />
+      <ErrorNote error={list.error} />
       {open && (
         <TransactionPanel key={open.id} company={company} bank={bank} txn={open} accounts={accounts.filter((a) => a.is_active && a.id !== bank.ledger_account_id)} close={() => setSelected(null)} done={next} />
       )}
-      <Table
+      <LongList
+        list={list}
+        months={answer?.months ?? []}
+        columns={5}
+        bar={
+          <RecordFilterBar filter={filter} setFilter={setFilter} placeholder="Search name, category or amount" directions={['Money in', 'Money out']}>
+            {answer && query && (
+              <span className="num text-muted">
+                {answer.shown_lines.toLocaleString('en-US')} of {answer[view.id].toLocaleString('en-US')} · <strong className="font-semibold text-ink">{money(answer.shown_total_cents)}</strong>
+              </span>
+            )}
+          </RecordFilterBar>
+        }
+        empty={answer ? <Empty icon={query ? SearchX : CircleCheck}>{query ? 'No transactions match.' : view.empty}</Empty> : !list.error && <Loading rows={10} />}
         head={
           <>
             <Th className="w-26">Date</Th>
@@ -364,9 +401,8 @@ function Lines({ company, bank, accounts, rows, empty, searching }: { company: C
             </Th>
           </>
         }
-      >
-        {rows.map((t) => (
-          <Row key={t.id} open={() => setSelected(t.id)} selected={t.id === selected}>
+        row={(t, index) => (
+          <Row key={t.id} index={index} height={ROW} open={() => setSelected({ id: t.id, index })} selected={t.id === selected?.id}>
             <Td className="num text-muted">{day(t.posted_date)}</Td>
             <Td title={[t.description, t.details].filter(Boolean).join('\n')}>
               <Two main={t.payee || t.name} sub={t.excluded_reason ?? (t.payee && t.payee.toLowerCase() !== t.name.toLowerCase() ? t.name : undefined)} />
@@ -387,47 +423,32 @@ function Lines({ company, bank, accounts, rows, empty, searching }: { company: C
               <Amount cents={t.amount_cents} signed />
             </Td>
           </Row>
-        ))}
-      </Table>
+        )}
+      />
     </>
   )
 }
 
-function OneBank({ company, bank, accounts, view }: { company: Company; bank: BankAccount; accounts: Account[]; view: string }) {
-  const [search, setSearch] = useKept(`bank.${bank.id}.search`, '')
-  const transactions = useQuery({
-    queryKey: ['bank-transactions', company.id, bank.id],
-    queryFn: () => api<BankTransaction[]>(`/companies/${company.id}/bank-transactions?bank_account_id=${bank.id}&limit=5000`),
-  })
-  const all = transactions.data ?? []
-  const inView = (v: (typeof VIEWS)[number]) => all.filter((t) => (v.statuses as readonly string[]).includes(t.status))
+function BankTabs({ value, change, counts }: { value: string; change: (view: string) => void; counts?: BankLines }) {
+  return <Tabs label="Transactions" value={value} onChange={change} tabs={[...VIEWS.map((v) => ({ id: v.id as string, label: v.label, count: counts?.[v.id] })), { id: 'reconcile', label: 'Reconcile' }]} />
+}
+
+function OneBank({ company, bank, accounts, waiting, view }: { company: Company; bank: BankAccount; accounts: Account[]; waiting: BankTransaction[]; view: string }) {
+  const change = (id: string) => go(`/bank/${bank.id}/${id}`, true)
   const current = VIEWS.find((v) => v.id === view)
-  const words = search.trim().toLowerCase()
-  const cents = toCents(search)
-  const rows = current
-    ? inView(current).filter((t) => !words || [t.name, t.payee, t.description, t.details, t.category].join(' ').toLowerCase().includes(words) || (cents !== null && Math.abs(t.amount_cents) === Math.abs(cents)))
-    : []
+  if (current) return <Lines company={company} bank={bank} accounts={accounts} waiting={waiting} view={current} change={change} />
+  return <Reconcile company={company} bank={bank} change={change} />
+}
+
+function Reconcile({ company, bank, change }: { company: Company; bank: BankAccount; change: (view: string) => void }) {
+  const counts = useQuery({ queryKey: ['bank-transactions', company.id, bank.id, 'counts'], queryFn: () => api<BankLines>(`/companies/${company.id}/bank-accounts/${bank.id}/lines?limit=1`) })
   return (
     <>
-      <Tabs
-        label="Transactions"
-        value={view}
-        onChange={(id) => go(`/bank/${bank.id}/${id}`, true)}
-        tabs={[...VIEWS.map((v) => ({ id: v.id as string, label: v.label, count: inView(v).length })), { id: 'reconcile', label: 'Reconcile' }]}
-      >
-        {current && <Input type="search" className="w-56 @max-2xl:w-36" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search" aria-label="Search by name or amount" title="By name or amount" />}
-      </Tabs>
-      <ErrorNote error={transactions.error} />
-      {!current ? (
-        <div className="max-w-3xl space-y-8">
-          {bank.feed === 'bank' && <Statements companyId={company.id} bankAccountId={bank.id} />}
-          <BalanceCheck company={company} bank={bank} />
-        </div>
-      ) : transactions.isPending ? (
-        <Loading rows={10} />
-      ) : (
-        <Lines key={current.id} company={company} bank={bank} accounts={accounts} rows={rows} empty={current.empty} searching={words !== ''} />
-      )}
+      <BankTabs value="reconcile" change={change} counts={counts.data} />
+      <div className="max-w-3xl space-y-8">
+        {bank.feed === 'bank' && <Statements companyId={company.id} bankAccountId={bank.id} />}
+        <BalanceCheck company={company} bank={bank} />
+      </div>
     </>
   )
 }
@@ -524,7 +545,7 @@ export function Bank({ company, selected, view }: { company: Company; selected: 
               <ConnectionTrouble service={source.api.service} connection={connection} />
             </div>
           )}
-          {shown ? <OneBank key={bank.id} company={company} bank={bank} accounts={accounts.data ?? []} view={shown} /> : uncategorized.error ? <ErrorNote error={uncategorized.error} /> : <Loading />}
+          {shown ? <OneBank key={bank.id} company={company} bank={bank} accounts={accounts.data ?? []} waiting={(uncategorized.data ?? []).filter((t) => t.bank_account_id === bank.id)} view={shown} /> : uncategorized.error ? <ErrorNote error={uncategorized.error} /> : <Loading />}
         </>
       )}
     </>

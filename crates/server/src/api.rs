@@ -101,6 +101,7 @@ pub fn router() -> Router<App> {
         .route("/companies/{company}/bank-transactions/{id}/unmatch", post(unmatch_line))
         .route("/companies/{company}/bank-transactions/{id}/exclude", post(exclude_line))
         .route("/companies/{company}/bank-transactions/{id}/restore", post(restore_line))
+        .route("/companies/{company}/bank-accounts/{bank}/lines", get(bank_lines))
         .route("/companies/{company}/bank-accounts/{bank}/reconciliation", get(reconciliation).post(record_reconciliation))
         .route("/companies/{company}/bank-accounts/{bank}/reconciliations", get(list_reconciliations))
         .route("/sources", get(list_sources))
@@ -307,6 +308,8 @@ async fn import_csv(
 #[derive(Deserialize)]
 struct ListQuery {
     status: Option<String>,
+    /// Of a bank account's lines: `review`, `posted` or `excluded`.
+    view: Option<String>,
     limit: Option<i64>,
     account_id: Option<i64>,
     bank_account_id: Option<i64>,
@@ -410,12 +413,34 @@ struct RegisterQuery {
     min_cents: Option<i64>,
     max_cents: Option<i64>,
     side: Option<String>,
+    skip: Option<i64>,
     limit: Option<i64>,
 }
 
+impl RegisterQuery {
+    fn filter(self) -> (skutrix_books_store::RegisterFilter, i64) {
+        let limit = self.limit.unwrap_or(500).clamp(1, 5000);
+        let filter = skutrix_books_store::RegisterFilter {
+            from: self.from,
+            to: self.to,
+            text: self.text,
+            min_cents: self.min_cents,
+            max_cents: self.max_cents,
+            side: self.side,
+            skip: self.skip.unwrap_or(0),
+        };
+        (filter, limit)
+    }
+}
+
 async fn account_register(State(store): State<App>, Path((company, id)): Path<(i64, i64)>, Query(q): Query<RegisterQuery>) -> ApiResult<Value> {
-    let filter = skutrix_books_store::RegisterFilter { from: q.from, to: q.to, text: q.text, min_cents: q.min_cents, max_cents: q.max_cents, side: q.side };
-    ok(store.account_register(company, id, &filter, q.limit.unwrap_or(500).clamp(1, 5000)).await?)
+    let (filter, limit) = q.filter();
+    ok(store.account_register(company, id, &filter, limit).await?)
+}
+
+async fn bank_lines(State(store): State<App>, Path((company, bank)): Path<(i64, i64)>, Query(list): Query<ListQuery>, Query(q): Query<RegisterQuery>) -> ApiResult<Value> {
+    let (filter, limit) = q.filter();
+    ok(store.bank_lines(company, bank, list.view.as_deref().unwrap_or("review"), &filter, limit).await?)
 }
 
 async fn position(State(store): State<App>, Path(company): Path<i64>) -> ApiResult<Value> {
@@ -468,8 +493,9 @@ async fn correct_entry(State(store): State<App>, Extension(actor): Extension<Act
     ok(store.correct_entry(&actor, company, id, &body.entry, &body.reason).await?)
 }
 
-async fn list_journal(State(store): State<App>, Path(company): Path<i64>, Query(q): Query<ListQuery>) -> ApiResult<Value> {
-    ok(store.journal(company, q.account_id, limit(&q)).await?)
+async fn list_journal(State(store): State<App>, Path(company): Path<i64>, Query(list): Query<ListQuery>, Query(q): Query<RegisterQuery>) -> ApiResult<Value> {
+    let (filter, limit) = q.filter();
+    ok(store.journal_page(company, list.account_id, &filter, limit).await?)
 }
 
 async fn get_entry(State(store): State<App>, Path(id): Path<i64>) -> ApiResult<Value> {

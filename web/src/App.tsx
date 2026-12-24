@@ -102,7 +102,7 @@ function usePlatformIds(company: Company): Set<number> {
 }
 
 /** What waits for the owner in each part of the app. The same questions the pages ask, so the answers are shared. */
-function useWaiting(company: Company): Record<string, { count: number; label: string; urgent?: boolean }> {
+function useWaiting(company: Company): Record<string, { count: number; more?: boolean; label: string; urgent?: boolean }> {
   const base = `/companies/${company.id}`
   const escalated = useQuery({ queryKey: ['proposals', company.id, 'escalated'], queryFn: () => api<Proposal[]>(`${base}/proposals?status=escalated&limit=1000`) })
   const statements = useQuery({ queryKey: ['statements', company.id, 'status=escalated'], queryFn: () => api<unknown[]>(`${base}/statements?status=escalated`) })
@@ -113,10 +113,12 @@ function useWaiting(company: Company): Record<string, { count: number; label: st
   const platformList = useQuery({ queryKey: ['platforms', company.id], queryFn: () => api<PlatformList>(`${base}/platforms`) })
   const platforms = (platformList.data?.platforms ?? []).reduce((sum, p) => sum + p.open_lines, 0)
   const bank = (uncategorized.data ?? []).filter((t) => !isPlatform.has(t.bank_account_id)).length
+  // Only the newest are asked for.
+  const more = (uncategorized.data ?? []).length >= 1000
   const documents = missing.data?.count ?? 0
   return {
     review: { count: review, label: `${review} need your decision`, urgent: true },
-    bank: { count: bank, label: `${count(bank, 'transaction')} without a category` },
+    bank: { count: bank, more, label: `${more ? 'More than ' : ''}${count(bank, 'transaction')} without a category` },
     platforms: { count: platforms, label: `${count(platforms, 'line')} for you to decide` },
     documents: { count: documents, label: `${count(documents, 'record')} without a document` },
   }
@@ -164,7 +166,7 @@ function Sidebar({ company, path, chatOpen, toggleChat }: { company: Company; pa
                 <span className="flex-1 truncate tight:sr-only">{label}</span>
                 {w && w.count > 0 && (
                   <>
-                    <span className={cx('num rounded-full text-[11px] leading-4 font-semibold tight:hidden', w.urgent ? 'bg-warn px-1.5 text-white' : 'text-muted')}>{w.count}</span>
+                    <span className={cx('num rounded-full text-[11px] leading-4 font-semibold tight:hidden', w.urgent ? 'bg-warn px-1.5 text-white' : 'text-muted')}>{w.count.toLocaleString('en-US')}{w.more && '+'}</span>
                     <span className="absolute top-1 right-1 size-1.5 rounded-full bg-warn wide:hidden" aria-hidden />
                   </>
                 )}

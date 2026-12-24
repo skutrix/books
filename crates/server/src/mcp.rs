@@ -455,7 +455,7 @@ const TOOLS: &[ToolSpec] = &[
             "account_id": { "type": "integer" },
             "from": { "type": "string", "format": "date" },
             "to": { "type": "string", "format": "date" },
-            "text": { "type": "string", "description": "Words that must all appear in the memo, the other accounts, or the bank's description. Case does not matter." },
+            "text": { "type": "string", "description": "Words that must all appear in the memo, the other accounts, or the bank's description. Case does not matter. An amount, such as 67.95, also finds the lines of exactly that size." },
             "min_cents": { "type": "integer", "description": "Smallest amount, regardless of direction." },
             "max_cents": { "type": "integer", "description": "Largest amount, regardless of direction." },
             "side": { "type": "string", "enum": ["debit", "credit"] },
@@ -1266,7 +1266,7 @@ impl BooksMcp {
                 out(store.attach_document(actor, company, id, target, &note).await?)
             }
             "account_register" => {
-                let filter = skutrix_books_store::RegisterFilter { from: a.from, to: a.to, text: a.text.clone(), min_cents: a.min_cents, max_cents: a.max_cents, side: a.side.clone() };
+                let filter = skutrix_books_store::RegisterFilter { from: a.from, to: a.to, text: a.text.clone(), min_cents: a.min_cents, max_cents: a.max_cents, side: a.side.clone(), skip: 0 };
                 out(store.account_register(self.company(a.company_id).await?, need(a.account_id, "account_id")?, &filter, limit).await?)
             }
             "list_journal" => out(store.journal(self.company(a.company_id).await?, a.account_id, limit).await?),

@@ -179,8 +179,8 @@ async fn import_propose_review_post_across_api_and_mcp() {
     let balance = |id: i64| balances.as_array().unwrap().iter().find(|r| r["account_id"] == id).unwrap()["balance_cents"].as_i64().unwrap();
     assert_eq!((balance(checking), balance(hosting)), (-2500, 2500));
     let (_, journal) = h.api(&ui, "GET", &format!("/companies/{company_id}/journal?account_id={hosting}"), None).await;
-    assert_eq!(journal.as_array().unwrap().len(), 1);
-    assert_eq!(journal[0]["lines"].as_array().unwrap().len(), 2);
+    assert_eq!((&journal["shown_entries"], journal["entries"].as_array().unwrap().len()), (&json!(1), 1));
+    assert_eq!(journal["entries"][0]["lines"].as_array().unwrap().len(), 2);
     let (_, chain) = h.api(&ui, "GET", &format!("/companies/{company_id}/verify"), None).await;
     assert_eq!(chain["ok"], true);
 
@@ -207,7 +207,7 @@ async fn import_propose_review_post_across_api_and_mcp() {
     assert!(!is_error && from_mcp["assets"] == sheet["assets"], "{from_mcp}");
 
     // The owner reverses an entry the way the Ledger page does: propose, then approve.
-    let entry_id = journal[0]["id"].as_i64().unwrap();
+    let entry_id = journal["entries"][0]["id"].as_i64().unwrap();
     let (status, reversal) = h.api(&ui, "POST", &format!("/journal/{entry_id}/reverse"), Some(json!({ "rationale": "not ours" }))).await;
     assert_eq!(status, StatusCode::OK, "{reversal}");
     let (status, posted) = h.api(&ui, "POST", &format!("/proposals/{}/approve", reversal["id"]), Some(json!({ "note": "not ours" }))).await;
@@ -232,6 +232,10 @@ async fn import_propose_review_post_across_api_and_mcp() {
     let (is_error, summary) = h.call(&maker, "import_bank_csv", json!({ "bank_account_id": stripe["id"], "filename": "s.csv", "csv_text": stripe_csv })).await;
     assert!(!is_error && summary["new_transactions"] == 2, "{summary}");
     let (_, lines) = h.api(&ui, "GET", &format!("/companies/{company_id}/bank-transactions?bank_account_id={}", stripe["id"]), None).await;
+    let (_, page) = h.api(&ui, "GET", &format!("/companies/{company_id}/bank-accounts/{}/lines?view=posted&skip=0&limit=1", stripe["id"]), None).await;
+    let all: Vec<&str> = lines.as_array().unwrap().iter().filter_map(|l| l["status"].as_str()).collect();
+    assert_eq!(page["posted"], all.iter().filter(|s| ["posted", "matched"].contains(s)).count());
+    assert_eq!(page["review"], all.iter().filter(|s| ["uncategorized", "pending"].contains(s)).count());
     assert_eq!(lines.as_array().unwrap().len(), 2);
     let charge = lines.as_array().unwrap().iter().find(|t| t["amount_cents"] == 2000).unwrap()["id"].as_i64().unwrap();
 
