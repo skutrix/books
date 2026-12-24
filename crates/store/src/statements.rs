@@ -395,7 +395,7 @@ impl Store {
         let at = Place { by: actor.token_id, company_id, document_id, filename: &detail.document.filename, bank_account_id };
         let placed = {
             let _guard = self.write.lock().await;
-            let mut tx = self.pool.begin().await?;
+            let mut tx = self.begin_write().await?;
             let placed = place(&mut tx, &at, &statement).await?;
             tx.commit().await?;
             placed

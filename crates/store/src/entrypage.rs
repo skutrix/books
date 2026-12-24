@@ -235,7 +235,7 @@ impl Store {
 
         let replacement = {
             let _guard = self.write.lock().await;
-            let mut tx = self.pool.begin().await?;
+            let mut tx = self.begin_write().await?;
             crate::proposals::ensure_reversible(&mut tx, company_id, id, &reversal).await?;
 
             // The money a bank line shows is a fact: the correction may not change what the entry says about it.

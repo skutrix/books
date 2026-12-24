@@ -258,7 +258,7 @@ impl Store {
         let date = description.document_date.or(reading.document_date);
         {
             let _guard = self.write.lock().await;
-            let mut tx = self.pool.begin().await?;
+            let mut tx = self.begin_write().await?;
             sqlx::query(
                 "UPDATE documents SET financial = ?2, facts = ?3, kind = ?4, counterparty = CASE WHEN counterparty = '' THEN ?5 ELSE counterparty END,
                         document_date = COALESCE(document_date, ?6), amount_cents = COALESCE(amount_cents, ?7), match_until = ?8,
@@ -400,7 +400,7 @@ impl Store {
         }
         let today = chrono::Utc::now().date_naive();
         let _guard = self.write.lock().await;
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_write().await?;
         for (id, company, text, open) in unasked {
             let free = open && docfacts::read(text.as_deref(), &company, today).nothing_due;
             // The total kept until now was a guess at a figure printed in passing.
@@ -430,7 +430,7 @@ impl Store {
             let reading = docfacts::read(text.as_deref(), &company, today);
             let date = date.as_deref().and_then(parse_day).or(reading.document_date).or(parse_day(&added_at)).unwrap_or(today);
             let _guard = self.write.lock().await;
-            let mut tx = self.pool.begin().await?;
+            let mut tx = self.begin_write().await?;
             // What was already said about these documents stands; only what is missing is filled in.
             sqlx::query(
                 "UPDATE documents SET facts = ?2, kind = CASE WHEN kind = 'other' THEN ?3 ELSE kind END,
@@ -456,7 +456,7 @@ impl Store {
     pub(crate) async fn document_changed(&self, company_id: i64, id: i64) -> StoreResult<()> {
         {
             let _guard = self.write.lock().await;
-            let mut tx = self.pool.begin().await?;
+            let mut tx = self.begin_write().await?;
             sqlx::query("UPDATE documents SET match_until = date(COALESCE(document_date, period_end, substr(added_at, 1, 10)), ?2) WHERE id = ?1")
                 .bind(id)
                 .bind(format!("+{MATCH_DAYS} days"))
@@ -498,7 +498,7 @@ impl Store {
         }
         {
             let _guard = self.write.lock().await;
-            let mut tx = self.pool.begin().await?;
+            let mut tx = self.begin_write().await?;
             sqlx::query("UPDATE documents SET financial = ?2, checked_at = ?3, checked_by = ?4, nothing_due = ?5 WHERE id = ?1")
                 .bind(id)
                 .bind(financial)
@@ -743,7 +743,7 @@ impl Store {
         };
         {
             let _guard = self.write.lock().await;
-            let mut tx = self.pool.begin().await?;
+            let mut tx = self.begin_write().await?;
             for (target, why) in &chosen {
                 let (entry, line) = match target {
                     EvidenceTarget::Entry(entry) => (Some(*entry), None),

@@ -465,7 +465,7 @@ impl Store {
         let run = self.run_without_transcript(id).await?;
         let work_after = self.pending_work(run.company_id, parse_key(&run.job_key)?).await?;
         let _guard = self.write.lock().await;
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_write().await?;
         sqlx::query("UPDATE api_tokens SET revoked_at = ?1 WHERE id = (SELECT token_id FROM job_runs WHERE id = ?2) AND revoked_at IS NULL")
             .bind(now())
             .bind(id)
@@ -498,7 +498,7 @@ impl Store {
     /// Fails runs left 'running' by a previous process and revokes their tokens.
     pub async fn fail_interrupted_runs(&self) -> StoreResult<u64> {
         let _guard = self.write.lock().await;
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_write().await?;
         sqlx::query("UPDATE api_tokens SET revoked_at = ?1 WHERE revoked_at IS NULL AND id IN (SELECT token_id FROM job_runs WHERE status = 'running')")
             .bind(now())
             .execute(&mut *tx)

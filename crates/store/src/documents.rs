@@ -301,7 +301,7 @@ impl Store {
 
         let d = &new.description;
         let _guard = self.write.lock().await;
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_write().await?;
         let id = sqlx::query(
             "INSERT INTO documents (company_id, sha256, filename, media_type, size_bytes, source, source_detail, added_by, added_at, text,
                                     kind, title, counterparty, document_date, period_start, period_end, amount_cents, bank_account_id)
@@ -441,7 +441,7 @@ impl Store {
         self.check_description(company_id, d).await?;
         {
             let _guard = self.write.lock().await;
-            let mut tx = self.pool.begin().await?;
+            let mut tx = self.begin_write().await?;
             sqlx::query(
                 "UPDATE documents SET kind = COALESCE(?2, kind), title = COALESCE(?3, title), counterparty = COALESCE(?4, counterparty),
                         document_date = COALESCE(?5, document_date), period_start = COALESCE(?6, period_start), period_end = COALESCE(?7, period_end),
@@ -503,7 +503,7 @@ impl Store {
         }
         {
             let _guard = self.write.lock().await;
-            let mut tx = self.pool.begin().await?;
+            let mut tx = self.begin_write().await?;
             link_document(&mut tx, actor.token_id, id, target, note.trim()).await?;
             tx.commit().await?;
         }
@@ -551,7 +551,7 @@ impl Store {
         }
         {
             let _guard = self.write.lock().await;
-            let mut tx = self.pool.begin().await?;
+            let mut tx = self.begin_write().await?;
             for link in links {
                 let by: String = sqlx::query_scalar("SELECT t.role FROM document_links l JOIN api_tokens t ON t.id = l.linked_by WHERE l.id = ?1").bind(link).fetch_one(&mut *tx).await?;
                 if actor.role == Role::Maker && by == Role::Human.as_str() {
@@ -680,7 +680,7 @@ impl Store {
         }
         let deletion = {
             let _guard = self.write.lock().await;
-            let mut tx = self.pool.begin().await?;
+            let mut tx = self.begin_write().await?;
             let deletion: i64 = sqlx::query_scalar(
                 "INSERT INTO document_deletions (company_id, document_id, sha256, filename, record, note, deleted_by, deleted_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) RETURNING id",
             )

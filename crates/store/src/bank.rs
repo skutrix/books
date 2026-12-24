@@ -304,7 +304,7 @@ impl Store {
             // Nothing new, but lines from earlier syncs may now have an entry to be linked to.
             let (matched, auto_posted, uncategorized) = {
                 let _guard = self.write.lock().await;
-                let mut tx = self.pool.begin().await?;
+                let mut tx = self.begin_write().await?;
                 let (matched, auto_posted) = settle_lines(&mut tx, company_id).await?;
                 let open = open_lines(&mut tx, bank_account_id).await?;
                 tx.commit().await?;
@@ -325,7 +325,7 @@ impl Store {
     /// Stores rows that are new, then links and books what can be handled without a person.
     async fn import_rows(&self, imported_by: i64, company_id: i64, bank_account_id: i64, filename: &str, sha256: &str, rows: &[ParsedRow]) -> StoreResult<ImportSummary> {
         let _guard = self.write.lock().await;
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_write().await?;
         let from_statement = lines_from_statements(&mut tx, bank_account_id, rows).await?;
         let new: Vec<&ParsedRow> = rows.iter().enumerate().filter(|(i, _)| !from_statement.contains(i)).map(|(_, r)| r).collect();
         let batch = Batch { imported_by, company_id, bank_account_id, filename, sha256, document_id: None, row_count: rows.len() as i64 };

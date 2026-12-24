@@ -36,7 +36,7 @@ use std::time::Duration;
 
 use skutrix_books_core::CoreError;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous};
-use sqlx::{SqliteConnection, SqlitePool};
+use sqlx::{Sqlite, SqliteConnection, SqlitePool, Transaction};
 use tokio::sync::watch;
 
 pub use bank::{BankLines, ImportSummary};
@@ -172,6 +172,13 @@ impl Store {
     /// change may be a moment ahead of it, since the database says so while it commits.
     pub fn changes(&self) -> watch::Receiver<u64> {
         self.changes.subscribe()
+    }
+
+    /// Starts a transaction that writes. Hold `write` first. It takes the database's write lock at once, because
+    /// SQLite waits for that lock only here: a transaction that has read something and then writes fails at once with
+    /// "database is locked", for instance while a refused save, undone in the background, still holds the lock.
+    pub(crate) async fn begin_write(&self) -> Result<Transaction<'static, Sqlite>, sqlx::Error> {
+        self.pool.begin_with("BEGIN IMMEDIATE").await
     }
 
     pub async fn close(&self) {

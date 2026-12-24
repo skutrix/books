@@ -378,7 +378,7 @@ impl Store {
             return Ok(());
         }
         let _guard = self.write.lock().await;
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_write().await?;
         for (line, cents) in taxes {
             sqlx::query("INSERT INTO withheld_taxes (bank_transaction_id, amount_cents) VALUES (?1, ?2) ON CONFLICT DO NOTHING").bind(line).bind(cents).execute(&mut *tx).await?;
         }
@@ -532,7 +532,7 @@ impl Store {
         let name = if setup.name.trim().is_empty() { platform.name } else { setup.name.trim() };
         let id = {
             let _guard = self.write.lock().await;
-            let mut tx = self.pool.begin().await?;
+            let mut tx = self.begin_write().await?;
             let taken: Option<i64> = sqlx::query_scalar("SELECT id FROM bank_accounts WHERE company_id = ?1 AND name = ?2").bind(company_id).bind(name).fetch_optional(&mut *tx).await?;
             if taken.is_some() {
                 return Err(StoreError::Conflict(format!("there is already an account named {name}; give this one another name")));
@@ -568,7 +568,7 @@ impl Store {
         let before = self.platform_of(company_id, bank_account_id).await?;
         {
             let _guard = self.write.lock().await;
-            let mut tx = self.pool.begin().await?;
+            let mut tx = self.begin_write().await?;
             write_setup(&mut tx, actor, company_id, bank_account_id, before.clearing_account_id, platform, setup).await?;
             let earlier = match (&before.start_date, setup.start_date) {
                 (Some(old), Some(new)) => new.to_string() < *old,
@@ -607,7 +607,7 @@ impl Store {
         let draft = EntryDraft { entry_date: date, memo: format!("{}: difference written off", platform.name), lines: vec![line(*account, amount_cents), line(platform.clearing_account_id, -amount_cents)] };
         {
             let _guard = self.write.lock().await;
-            let mut tx = self.pool.begin().await?;
+            let mut tx = self.begin_write().await?;
             post_entry(&mut tx, company_id, &draft, None, None, actor.token_id).await?;
             tx.commit().await?;
         }
