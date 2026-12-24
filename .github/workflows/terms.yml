@@ -1,0 +1,42 @@
+name: Terms
+
+# Marks a pull request "Contributor terms: waiting" until its author ticks the box that accepts them, and passes it then.
+# Waiting blocks the merge like a failure would, without a failed run for everyone who has not ticked it yet.
+#
+# pull_request_target, because a pull request from a fork may not set a status otherwise. It runs this file as it is on main.
+# Never check out or run anything from the pull request here.
+on:
+  pull_request_target:
+    types: [opened, edited, reopened, synchronize]
+
+permissions: {}
+
+# One at a time, so that the newest description decides.
+concurrency:
+  group: terms-${{ github.event.pull_request.number }}
+
+jobs:
+  read:
+    # Not "Contributor terms": main asks for a check of that name, and this job passes whether or not the box is ticked.
+    name: Read the description
+    runs-on: ubuntu-latest
+    permissions:
+      statuses: write
+    steps:
+      # The description is untrusted text: it reaches the script as a variable, never as part of it.
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          BODY: ${{ github.event.pull_request.body }}
+          AUTHOR_TYPE: ${{ github.event.pull_request.user.type }}
+          COMMIT: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if [ "$AUTHOR_TYPE" = Bot ]; then
+            state=success; text="Not needed for a bot"
+          elif printf '%s' "$BODY" | grep -qiE '^- \[x\] I accept the contributor terms'; then
+            state=success; text="Accepted"
+          else
+            state=pending; text='Waiting: tick "I accept the contributor terms" in the description'
+          fi
+          gh api "repos/$GITHUB_REPOSITORY/statuses/$COMMIT" -f state="$state" -f context="Contributor terms" -f description="$text" \
+            -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/main/CONTRIBUTING.md" --silent
+          echo "$text"
