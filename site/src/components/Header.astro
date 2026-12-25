@@ -1,0 +1,16 @@
+---
+import { GITHUB, to } from '../links'
+const here = Astro.url.pathname
+const links = [
+  ['Download', to('download/')],
+  ['Start here', to('start/')],
+  ['GitHub', GITHUB],
+]
+---
+
+<div class="site-header">
+  <a class="brand" href={to()} aria-label="Skutrix Books, home page"><img src={to('icon.svg')} width="28" height="28" alt="" /><span>Skutrix Books</span></a>
+  <nav aria-label="Site">
+    {links.map(([label, href]) => <a href={href} aria-current={here === href ? 'page' : undefined}>{label}</a>)}
+  </nav>
+</div>

@@ -1,0 +1,191 @@
+---
+title: Start here
+description: From installing Skutrix Books to your first month in the books. Bank statements, email, Stripe, and how to connect Claude Code, Codex or another assistant.
+tableOfContents:
+  maxHeadingLevel: 2
+---
+
+import { Image } from 'astro:assets'
+import addBank from '../../pictures/add-bank.png'
+import connect from '../../pictures/connect.png'
+import email from '../../pictures/email.png'
+import jobs from '../../pictures/jobs.png'
+import missing from '../../pictures/missing.png'
+import setup from '../../pictures/setup.png'
+import question from '../../../../docs/pictures/question.png'
+import statements from '../../../../docs/pictures/statements.png'
+
+This guide takes you from an empty folder to a month that agrees with your bank. After that, keeping the books is mostly answering questions.
+
+**Have these at hand:**
+
+- your bank's statements as PDF files, or its transactions as a CSV file
+- [Claude Code](https://code.claude.com/docs/en/setup) or [Codex](https://developers.openai.com/codex/cli), installed and signed in with your own subscription
+- if you sell through Stripe, your Stripe login
+
+You can do the steps in one go or over a few days. Nothing is posted to your books without a check.
+
+## 1. Install the app and choose a folder
+
+1. [Download the app](../download/) and open the installer.
+2. Choose **Start new books**, then pick a folder on this computer.
+3. Fill in **Set up your company**. Choose the accounting method you file taxes under. If you do not know it, ask whoever files them.
+4. Leave **Start with standard accounts** ticked, unless you bring your accounts from other software.
+
+<Image class="panel" src={setup} alt="Set up your company: company name, entity type, accounting method, and a box to start with standard accounts." />
+
+:::caution
+Do not put the books inside Dropbox, OneDrive, Google Drive or iCloud. Those services copy the files while they are being written, which can damage them. A backup can go there instead: see [step 8](#8-close-the-month-and-back-up).
+:::
+
+**It worked if** you see the Home page with your company's name in the top left corner.
+
+## 2. Set up your assistant
+
+There are two ways to use an assistant, and you can use both.
+
+| | Assistants inside the app | Your own assistant outside it |
+|---|---|---|
+| **Which** | Claude Code or Codex | The Claude desktop app, Claude Code in a terminal, or any assistant that speaks MCP |
+| **What it does** | Runs the jobs: categorizing, checking, reading statements, matching documents. Also the chat beside your books | Answers questions, looks things up and proposes changes, from the place where you already work |
+| **Can it approve?** | One assistant proposes and another one, in a separate session, may approve | No. With the usual role it can only read and propose |
+| **Setup** | Install it and sign in once | Create a token and paste it into the assistant |
+
+Start with the first one. The rest of this guide needs it.
+
+### Inside the app
+
+1. Install Claude Code or Codex as its maker describes, and sign in.
+2. In Skutrix Books, open **Assistants**, then **Providers**. Yours should say **Ready**.
+3. If it says "Not signed in", open **Chat** at the bottom of the sidebar, choose **Start a chat** and sign in there. Skutrix Books never sees your sign-in.
+
+The jobs use the plan you are signed in with. An API key on your computer is not used unless you choose that under Providers.
+
+### Outside the app
+
+1. Open **Assistants**, then **Connections**, and choose **Connect an assistant**.
+2. Give it a name, and leave the role at **Interactive chat**.
+3. Choose **Create token**, pick your program, and follow the steps shown there. The token is shown only once.
+
+<Image class="panel" src={connect} alt="Connect an assistant: a name, the role Interactive chat, and the button Create token." />
+
+Skutrix Books has to be open while the assistant uses it. To take the access away, open the menu beside its name and choose **Revoke**.
+
+**It worked if** you ask "What is in my books?" and the assistant answers with your company's name.
+
+:::note
+Whatever an assistant reads from your books goes to the company that runs it, under your agreement with them.
+:::
+
+## 3. Bring in your bank transactions
+
+First add the account: open **Transactions** and fill in **Add your first bank account**. Do the same for each credit card, with **Add account** in the menu at the top right.
+
+<Image class="panel" src={addBank} alt="Add an account: its type, name, institution, and the account in the books it belongs to." />
+
+Then bring in its lines, in one of two ways:
+
+- **PDF statements.** Open the **Reconcile** tab and choose **Add statements**. You can pick a whole year at once. An assistant reads each statement and a second one checks it. Nothing comes in unless every line and both balances add up. The PDF has to contain text: a scan or a photo cannot be read yet.
+- **A CSV file.** Download your transactions as CSV from your bank's website and choose **Import**. This is quicker. Add the statements later, so that your books can be compared with them.
+
+You can use both for the same months. A line that is already there is not added twice.
+
+**It worked if** your transactions are listed under **For review**, and each statement you added has a status on the Reconcile tab.
+
+## 4. Connect Stripe, Google Play or the App Store
+
+Skip this step if you do not sell through them.
+
+These services pay you what is left after their fee. If you book only the deposit, your income looks too low and the fee is missing. Connected here, each sale and each fee is booked on its own.
+
+1. Open **Platforms** and choose **Set up** beside yours. The suggested accounts are fine to start with.
+2. Choose **Connect** and follow the steps shown. For Stripe you create a restricted key that can only read your balance.
+3. Choose **Sync**.
+
+If you prefer not to connect, choose **Import** and add the report you download yourself.
+
+:::caution
+For Stripe, give the key **Read** access to **Balance** and nothing else. A full key can move your money, and Skutrix Books does not need one.
+:::
+
+**It worked if** Platforms shows your sales, the fees and what is still owed to you.
+
+## 5. Collect your invoices and receipts
+
+An expense needs its invoice or receipt before the assistants may post it. There are three ways to get them in.
+
+**From email.** Open **Settings**, then **Connections**, and choose **Connect a mailbox**. Use an app password, never the password of your account. The mailbox is opened read-only, and mail that is not a financial document is not kept.
+
+<Image class="panel" src={email} alt="Connect a mailbox: email address, app password, mail server, and the date to read mail from." />
+
+This works with Gmail and with other mail services that offer IMAP and app passwords. Microsoft 365 and Outlook.com generally do not accept app passwords any more, so add those invoices as files.
+
+**As files.** Open **Documents** and choose **Add**. You can pick many at once.
+
+**From vendors' websites.** Some invoices never arrive by email. On the **Missing** tab, **Fetch from vendors** has an assistant download them in your own Chrome, where you are already signed in. This needs Claude Code and the [Claude extension for Chrome](https://claude.com/chrome). At a sign-in page it stops and asks you. It never types your passwords and never pays anything.
+
+<Image src={missing} alt="The Missing tab of the Documents page lists payments that have no document yet, with the button Fetch from vendors." />
+
+Each document is attached to its payment when the amount, the date and the name agree. When they do not, it waits for a closer look.
+
+**It worked if** your invoices are listed under Documents, most of them as **Matched**.
+
+## 6. Let the assistants work
+
+Open **Assistants**. Each job shows how much is waiting. Start them with the play button, in this order:
+
+1. **Sort and match documents** looks at the documents the fixed rules could not place.
+2. **Categorize bank transactions** proposes an account for each bank line, with a reason. For vendors that come back it proposes a rule.
+3. **Review proposals** checks that work in a separate session. It approves, rejects, or asks you.
+
+<Image src={jobs} alt="The Jobs list on the Assistants page: each job with the number of items waiting, its last run, a switch for running it automatically and a play button." />
+
+The first time can take a while. You can keep using the app or close its window: it goes on in the tray.
+
+Once you have seen how a job does, turn on **Auto** for it. It then runs by itself when there is work and the app is open.
+
+**It worked if** transactions move from **For review** to **Posted**.
+
+## 7. Answer what they ask
+
+Open **Review**. Under **Needs you** are the questions the assistants could not settle. Each says what is unclear and offers answers to pick from.
+
+<Image src={question} alt="A question on the Review page: is this $20.00 charge the chat plan or credit for the product? Below are the reasons and four answers to pick from." />
+
+Pick one and choose **Answer and post**. If none fits, choose "Answer in my own words" and it goes back to the assistants.
+
+An expense without its invoice waits under **With reviewer**, marked “Waiting for its document”. Add the invoice and the reviewer can go on, or approve the expense yourself without one.
+
+**It worked if** the number beside Review is gone.
+
+## 8. Close the month and back up
+
+1. Under **Transactions**, open the **Reconcile** tab and add last month's statement, if it is not there yet.
+2. A month that agrees with the bank says **Reconciled**. If one does not, open it to see what is different, or run the job **Fix statements that do not reconcile**.
+3. Open **Reports** for your profit and loss and your balance sheet. **Export** saves everything in one file for your accountant.
+4. Open **Settings**, then **Books folder**, and choose a folder for a daily backup. This one may be in Dropbox, OneDrive or Google Drive. The backup is not encrypted: anyone who can open that folder can read your books.
+
+<Image src={statements} alt="The Reconcile tab: the statement of each month with the status Reconciled and its closing balance." />
+
+**It worked if** the month says Reconciled and Settings shows when the last backup was made.
+
+## Every week after that
+
+Set aside ten minutes or so:
+
+1. Open **Review** and answer the questions.
+2. Look at **Documents**, **Missing**, and get what is missing.
+3. If you import files from your bank, import the latest one.
+
+In between, ask. Open **Chat** and try "Why was hosting up last month?", "What is missing before tax time?" or "What should I have ready for my accountant?"
+
+:::note
+Neither Skutrix Books nor your assistant is an accountant, and both can be wrong. Have a professional look before you file taxes.
+:::
+
+## When something does not work
+
+- **The assistant is "Not found on this computer".** Install Claude Code or Codex, then open **Chat** and choose **Check again**. If it is installed in an unusual place, name its program file under Assistants, Providers.
+- **A job failed.** Open it under **Recent runs** on the Assistants page. The reason is there.
+- **A statement was not read.** Check that you can select its text in a PDF viewer. If you cannot, it is a scan: import a CSV file instead.
+- **Something else.** [Tell us on GitHub](https://github.com/skutrix/books/issues). Leave out real names, amounts and account numbers. The [reference](https://github.com/skutrix/books/blob/main/docs/reference.md) describes each part in detail.

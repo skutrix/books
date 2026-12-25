@@ -1,0 +1,137 @@
+---
+import Page from '../layouts/Page.astro'
+import { RELEASES, to } from '../links'
+const rows = [
+  ['windows', 'Windows 10 or 11', '-setup.exe'],
+  ['mac', 'Mac, Intel or Apple silicon', '.dmg'],
+  ['deb', 'Ubuntu or Debian', '.deb'],
+  ['appimage', 'Other Linux', '.AppImage'],
+]
+---
+
+<Page title="Download Skutrix Books" description="Skutrix Books for Windows, Mac and Linux. Free for your own business.">
+  <section class="wrap">
+    <h1>Download</h1>
+    <p class="lead">Free for your own business. There is no account to create.</p>
+    <div class="actions">
+      <a class="button" id="main-download" href={RELEASES}>See all downloads</a>
+      <span class="quiet" id="about" aria-live="polite"></span>
+    </div>
+    <p class="quiet beta" id="beta" hidden>This is a beta version. It works from bank import to financial reports, and some things are still missing or rough.</p>
+
+    <h2>All computers</h2>
+    <table>
+      <thead><tr><th scope="col">Your computer</th><th scope="col">File</th></tr></thead>
+      <tbody>
+        {rows.map(([id, name, ending]) => <tr><td>{name}</td><td><a data-file={id} href={RELEASES}>the file ending in {ending}</a></td></tr>)}
+      </tbody>
+    </table>
+    <p class="quiet">The files come from <a href={RELEASES}>GitHub</a>, where you also find earlier versions and what changed. This page asks GitHub which version is newest, so GitHub sees your internet address.</p>
+  </section>
+
+  <section class="band">
+    <div class="wrap">
+      <h2>When you open it the first time</h2>
+      <h3>Windows</h3>
+      <p>Windows warns about any new program until enough people have installed it. Choose “More info”, check that the publisher is <strong>Skutrix Inc</strong>, then choose “Run anyway”. If it names someone else or no one, do not run it.</p>
+      <h3>Mac</h3>
+      <p>Open the file and drag Skutrix Books to Applications. Your Mac asks whether to open an app downloaded from the internet. Choose “Open”.</p>
+      <h3>Linux</h3>
+      <p>Install the <code>.deb</code> with your package manager. For the <code>.AppImage</code>, allow the file to run as a program and open it.</p>
+      <p>The same automatic tests pass on all three systems, but so far the app has been used every day only on Windows.</p>
+    </div>
+  </section>
+
+  <section class="wrap">
+    <h2>Then</h2>
+    <p>The guide takes you from here to your first month in the books.</p>
+    <p><a class="button" href={to('start/')}>Start here</a></p>
+    <p class="quiet">After that, the app tells you about newer versions itself and installs one only when you say so. With the <code>.deb</code> package you download the new version here.</p>
+  </section>
+</Page>
+
+<script>
+  type Asset = { name: string; size: number; browser_download_url: string }
+  type Release = { tag_name: string; draft: boolean; prerelease: boolean; published_at: string; assets: Asset[] }
+
+  const ENDINGS: Record<string, RegExp> = { windows: /-setup\.exe$/, mac: /\.dmg$/, deb: /\.deb$/, appimage: /\.AppImage$/ }
+  const NAMES: Record<string, string> = { windows: 'Windows', mac: 'Mac', appimage: 'Linux' }
+
+  /** Which installer this computer needs, or nothing for a phone, a tablet or a system that is not known. */
+  function computer() {
+    const is = navigator.userAgent
+    if (/Android|iPhone|iPad|CrOS/.test(is) || (/Mac/.test(is) && navigator.maxTouchPoints > 1)) return undefined
+    return /Windows/.test(is) ? 'windows' : /Mac/.test(is) ? 'mac' : /Linux/.test(is) ? 'appimage' : undefined
+  }
+
+  // Without an answer the links stay as they are, and lead to the list of releases.
+  async function fill() {
+    const response = await fetch('https://api.github.com/repos/skutrix/books/releases?per_page=20')
+    if (!response.ok) return
+    const releases = ((await response.json()) as Release[]).filter((r) => !r.draft && r.assets.some((a) => ENDINGS.windows.test(a.name)))
+    // GitHub names no "latest" release while all of them are betas.
+    const release = releases.find((r) => !r.prerelease) ?? releases[0]
+    if (!release) return
+    const file = (id: string) => release.assets.find((a) => ENDINGS[id].test(a.name))
+    const size = (a: Asset) => `${Math.round(a.size / 1e6)} MB`
+
+    for (const link of document.querySelectorAll<HTMLAnchorElement>('[data-file]')) {
+      const asset = file(link.dataset.file!)
+      if (!asset) continue
+      link.href = asset.browser_download_url
+      link.textContent = asset.name
+      link.after(` (${size(asset)})`)
+    }
+    const version = release.tag_name.replace(/^v/, '')
+    const date = new Date(release.published_at).toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' })
+    const about = document.querySelector('#about')!
+    document.querySelector<HTMLElement>('#beta')!.hidden = !release.prerelease
+    const own = computer()
+    const asset = own && file(own)
+    if (own && asset) {
+      const button = document.querySelector<HTMLAnchorElement>('#main-download')!
+      button.href = asset.browser_download_url
+      button.textContent = `Download for ${NAMES[own]}`
+      about.textContent = `Version ${version}, ${date}, ${size(asset)}`
+    } else {
+      about.textContent = `Version ${version}, ${date}. It runs on a computer with Windows, macOS or Linux.`
+    }
+  }
+  fill().catch(() => {})
+</script>
+
+<style>
+  .beta {
+    margin-top: 1rem;
+  }
+  h2 {
+    margin-top: 3.5rem;
+  }
+  .band h2,
+  .band + section h2 {
+    margin-top: 0;
+  }
+  .band p {
+    margin-bottom: 1.75rem;
+  }
+  table {
+    width: 100%;
+    margin-bottom: 1.25rem;
+    border-collapse: collapse;
+    text-align: left;
+  }
+  th {
+    color: var(--muted);
+    font-weight: 400;
+  }
+  th,
+  td {
+    padding: 0.7rem 1rem 0.7rem 0;
+    border-bottom: 1px solid var(--line);
+    vertical-align: top;
+    overflow-wrap: anywhere;
+  }
+  td:first-child {
+    width: 40%;
+  }
+</style>
