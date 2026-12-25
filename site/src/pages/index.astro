@@ -8,6 +8,38 @@ import { GITHUB, to } from '../links'
 import poster from '../pictures/poster.png'
 
 const cover = await getImage({ src: poster, width: 1600, format: 'webp' })
+const at = (path: string) => new URL(path, Astro.site).href
+const description = 'Bookkeeping for startups and one-person companies. Claude Code or Codex does the routine work on your own computer. You make the decisions.'
+// What search engines read about the app and the video, in the words of schema.org.
+const publisher = { '@type': 'Organization', name: 'Skutrix Inc', url: at(to()), logo: at(to('icon-180.png')) }
+const facts = {
+  '@context': 'https://schema.org',
+  '@graph': [
+    {
+      '@type': 'SoftwareApplication',
+      name: 'Skutrix Books',
+      description,
+      url: at(to()),
+      image: at(to('preview.png')),
+      downloadUrl: at(to('download/')),
+      applicationCategory: 'FinanceApplication',
+      operatingSystem: 'Windows, macOS, Linux',
+      offers: { '@type': 'Offer', price: 0, priceCurrency: 'USD', description: 'Free for your own business' },
+      sameAs: GITHUB,
+      publisher,
+    },
+    {
+      '@type': 'VideoObject',
+      name: 'Skutrix Books explained in two minutes',
+      description: 'How Claude Code or Codex sorts transactions, matches invoices to payments and reconciles with the bank, and how you decide what is left.',
+      thumbnailUrl: at(cover.src),
+      contentUrl: at(to('video/explainer.mp4')),
+      uploadDate: '2026-12-25T08:05:00Z',
+      duration: 'PT2M11S',
+      publisher,
+    },
+  ],
+}
 const does = [
   ['Sorts your transactions', 'Each bank line gets an account and a reason in plain words. A vendor that comes back is handled by a rule from then on.'],
   ['Collects invoices and receipts', "From your mailbox, a folder, or vendors' websites through your own browser."],
@@ -18,7 +50,7 @@ const works = ['Double-entry books, reversals and closed periods', 'Profit and l
 const notYet = ['Payroll', 'Tax forms and filing', 'Direct bank connections', 'Books in a currency other than US dollars', 'Splitting out sales tax you collect through Stripe', 'Scanned statements']
 ---
 
-<Page title="Skutrix Books: your AI assistant does the bookkeeping" description="Bookkeeping for startups and one-person companies. Claude Code or Codex does the routine work on your own computer, and you make the decisions. Free for your own business.">
+<Page title="Skutrix Books: AI bookkeeping on your own computer" description={description} facts={facts}>
   <section class="hero wrap">
     <h1><span>Your AI assistant does the bookkeeping.</span> <span>You make the decisions.</span></h1>
     <p class="lead">Skutrix Books puts Claude Code or Codex to work on your books: sorting transactions, matching invoices and reconciling with the bank, on your own computer.</p>

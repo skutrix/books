@@ -53,11 +53,15 @@
 }
 .site-header nav {
   display: flex;
+  align-items: center;
   gap: 1.5rem;
 }
 .site-header nav a {
   padding: 0.5rem 0;
   white-space: nowrap;
+}
+.site-header nav .icon {
+  display: flex;
 }
 .site-header nav a:hover,
 .site-header nav a[aria-current] {
