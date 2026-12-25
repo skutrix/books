@@ -1,0 +1,201 @@
+---
+import { getImage, Image } from 'astro:assets'
+import documents from '../../../docs/pictures/documents.png'
+import question from '../../../docs/pictures/question.png'
+import statements from '../../../docs/pictures/statements.png'
+import Page from '../layouts/Page.astro'
+import { GITHUB, to } from '../links'
+import poster from '../pictures/poster.png'
+
+const cover = await getImage({ src: poster, width: 1600, format: 'webp' })
+const does = [
+  ['Sorts your transactions', 'Each bank line gets an account and a reason in plain words. A vendor that comes back is handled by a rule from then on.'],
+  ['Collects invoices and receipts', "From your mailbox, a folder, or vendors' websites through your own browser."],
+  ['Keeps sales and fees apart', 'Stripe, Google Play and the App Store pay you what is left after their fee. Your books show the full sale and the fee.'],
+  ['Answers questions', '“Why was hosting up in March?” “What should I have ready for my accountant?” The answer comes from your actual books.'],
+]
+const works = ['Double-entry books, reversals and closed periods', 'Profit and loss, balance sheet, trial balance', 'Bank files, PDF statements, rules, reconciliation', 'Stripe, Google Play and the App Store', 'Documents from email, folders and the browser', 'Export with a workbook, a QuickBooks import file and every document']
+const notYet = ['Payroll', 'Tax forms and filing', 'Direct bank connections', 'Books in a currency other than US dollars', 'Splitting out sales tax you collect through Stripe', 'Scanned statements']
+---
+
+<Page title="Skutrix Books: your AI assistant does the bookkeeping" description="Bookkeeping for startups and one-person companies. Claude Code or Codex does the routine work on your own computer, and you make the decisions. Free for your own business.">
+  <section class="hero wrap">
+    <h1><span>Your AI assistant does the bookkeeping.</span> <span>You make the decisions.</span></h1>
+    <p class="lead">Skutrix Books puts Claude Code or Codex to work on your books: sorting transactions, matching invoices and reconciling with the bank, on your own computer.</p>
+    <div class="actions">
+      <a class="button" href={to('download/')}>Download</a>
+      <a href={to('start/')}>How to set it up</a>
+      <span class="quiet">Free for your own business. Windows, Mac and Linux.</span>
+    </div>
+    <video controls preload="none" poster={cover.src} width="1920" height="1080" aria-label="Skutrix Books explained in two minutes">
+      <source src={to('video/explainer.mp4')} type="video/mp4" />
+      <track kind="captions" src={to('video/explainer.vtt')} srclang="en" label="English" />
+    </video>
+    <p class="quiet note">Two minutes, with sound. Captions are in the player.</p>
+  </section>
+
+  <section class="band">
+    <div class="wrap two">
+      <div>
+        <h2>Which of four $20 charges is this invoice for?</h2>
+        <p>Accounting software charges you every month, and then hands that question back to you. You answer it line by line, or pay someone who does.</p>
+        <p>Skutrix Books compares the amount, the date and the name together. When they agree, the invoice is attached to its payment. When they do not, it says so and does not guess.</p>
+      </div>
+      <Image class="shot" src={documents} widths={[480, 960, 1440]} sizes="(width < 56rem) 100vw, 38rem" alt="The Documents page. Each invoice has a date, a total and the status Matched." />
+    </div>
+  </section>
+
+  <section class="wrap">
+    <h2>Rules your assistant cannot break</h2>
+    <p>An AI that edits your ledger freely would be a bad idea. This one cannot.</p>
+    <div class="two steps">
+      <ol>
+        <li><h3>One assistant proposes</h3><p>It names an account for a bank line and says why.</p></li>
+        <li><h3>A second one checks</h3><p>It works in a separate session and compares the proposal with the invoice.</p></li>
+        <li><h3>You decide what is left</h3><p>What they cannot settle comes to you, as a question with answers to pick from.</p></li>
+        <li><h3>It is posted for good</h3><p>A mistake is corrected by a new entry, never by a quiet edit. The database itself enforces this.</p></li>
+      </ol>
+      <Image class="shot" src={question} widths={[480, 960, 1440]} sizes="(width < 56rem) 100vw, 38rem" alt="An assistant asks whether a $20.00 charge is a chat plan or credit for the product. It says why it cannot tell, and offers answers to pick from." />
+    </div>
+  </section>
+
+  <section class="band">
+    <div class="wrap two flip">
+      <Image class="shot" src={statements} widths={[480, 960, 1440]} sizes="(width < 56rem) 100vw, 38rem" alt="The Reconcile page. The bank statement of each month has the status Reconciled." />
+      <div>
+        <h2>Your books agree with the bank, month by month</h2>
+        <p>Add your bank's PDF statements, from any bank. An assistant reads each one, a second one checks it, and nothing comes in unless every line and both balances add up.</p>
+        <p>A month is marked “Reconciled” when the books and the statement agree. If they do not, you see what is different.</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="wrap">
+    <h2>What else it does</h2>
+    <dl>
+      {does.map(([what, how]) => <div><dt>{what}</dt><dd>{how}</dd></div>)}
+    </dl>
+  </section>
+
+  <section class="band">
+    <div class="wrap">
+      <h2>Your books stay on your computer</h2>
+      <p>They are files in a folder you choose. There is no Skutrix Books account, server or tracking. Passwords and keys are kept in your computer's own secret store.</p>
+      <p>What your assistant reads from the books goes to the company that runs it, under your agreement with them. Once a day the app asks GitHub whether there is a newer version, and you can turn that off.</p>
+    </div>
+  </section>
+
+  <section class="wrap">
+    <h2>What it costs</h2>
+    <p>Skutrix Books is free for your own business. You need Claude Code or Codex with your own subscription, which you pay to its maker. You can also keep books by hand without one.</p>
+    <p>The source code is <a href={GITHUB}>on GitHub</a> for anyone to read, under a <a href={`${GITHUB}/blob/main/LICENSE.md`}>source-available licence</a>.</p>
+  </section>
+
+  <section class="wrap state">
+    <h2>Where it stands</h2>
+    <p>This is an early version. It has been used every day only on Windows so far.</p>
+    <div class="lists">
+      <div><h3>Works today</h3><ul>{works.map((x) => <li>{x}</li>)}</ul></div>
+      <div><h3>Not yet</h3><ul>{notYet.map((x) => <li>{x}</li>)}</ul></div>
+    </div>
+    <p><strong>Skutrix Books is not an accountant, and neither is your assistant.</strong> It can be confidently wrong. Have a professional look before you file taxes or make a decision that would be expensive to undo.</p>
+    <div class="actions">
+      <a class="button" href={to('download/')}>Download</a>
+      <a href={to('start/')}>How to set it up</a>
+    </div>
+  </section>
+</Page>
+
+<style>
+  .hero {
+    padding-top: 4rem;
+  }
+  .hero h1 span {
+    display: block;
+  }
+  .hero .lead {
+    margin-top: 1.25rem;
+  }
+  video {
+    width: 100%;
+    margin-top: 3rem;
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    background: #dce9e2;
+  }
+  .note {
+    margin: 0.75rem 0 0;
+    font-size: 0.9375rem;
+  }
+  .steps {
+    margin-top: 2rem;
+  }
+  ol {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    counter-reset: step;
+  }
+  ol li {
+    position: relative;
+    padding-left: 2.75rem;
+    counter-increment: step;
+  }
+  ol li::before {
+    content: counter(step);
+    position: absolute;
+    left: 0;
+    top: -0.2rem;
+    width: 1.75rem;
+    height: 1.75rem;
+    border-radius: 50%;
+    background: var(--accent-soft);
+    color: var(--accent);
+    font-weight: 600;
+    font-size: 0.9375rem;
+    line-height: 1.75rem;
+    text-align: center;
+  }
+  .flip {
+    grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
+  }
+  @media (width < 56rem) {
+    .flip {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .flip > div {
+      order: -1;
+    }
+  }
+  dl {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 26rem), 1fr));
+    gap: 1.75rem 3.5rem;
+    margin: 1.5rem 0 0;
+  }
+  dt {
+    font-weight: 600;
+  }
+  dd {
+    margin: 0.25rem 0 0;
+    color: var(--muted);
+  }
+  .state {
+    padding-top: 0;
+  }
+  .lists {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr));
+    gap: 1.5rem 3.5rem;
+    margin: 1.5rem 0;
+  }
+  .lists ul {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .lists li {
+    padding: 0.55rem 0;
+    border-top: 1px solid var(--line);
+  }
+</style>

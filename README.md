@@ -12,6 +12,12 @@ Bookkeeping for startups and one-person companies, on your own computer, without
 
 [![CI](../../actions/workflows/ci.yml/badge.svg)](../../actions/workflows/ci.yml)
 
+<br>
+
+<img src="docs/pictures/home.png" width="860" alt="The Home page: cash, income and expenses for the year, and a short list of what needs a decision.">
+
+<sub>The pictures here show the books of an invented company.</sub>
+
 </div>
 
 ---
@@ -32,6 +38,10 @@ Meanwhile you may already pay for an assistant that can read an invoice, recogni
 - **Answers questions.** "Why was hosting up in March?" "What do I still owe?" "What should I have ready for my accountant?" It answers from your actual books.
 - **Gives you everything back.** One export holds a workbook, a QuickBooks import file and every document.
 
+| Invoices, matched to their payments | Bank statements, reconciled |
+|---|---|
+| <img src="docs/pictures/documents.png" width="400" alt="The Documents page: each invoice has a date, a total and the status Matched."> | <img src="docs/pictures/statements.png" width="400" alt="The Reconcile page: the bank's statement for each month has the status Reconciled."> |
+
 ## Why you can trust it with your books
 
 An AI that edits your ledger freely would be a bad idea. This one cannot.
@@ -40,6 +50,10 @@ An AI that edits your ledger freely would be a bad idea. This one cannot.
 2. A second one, in a separate session, **checks** it.
 3. What they cannot settle comes to **you**, as a question with answers to pick from.
 4. What is approved is **posted for good**. Mistakes are corrected by a new entry, never by a quiet edit.
+
+<div align="center">
+<img src="docs/pictures/question.png" width="760" alt="An assistant asks whether a $20.00 charge is a chat plan or credit for the product. It says why it cannot tell, and offers answers to pick from.">
+</div>
 
 The database itself enforces this. Fixed rules, not a model, do the routine checks: that a bank statement adds up, that an invoice fits its payment, that the books agree with the bank.
 
