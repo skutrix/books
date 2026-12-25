@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <rect width="1024" height="1024" rx="224" fill="#1f6b4f"/>
+  <!-- Two equal and opposite entries, as in double-entry bookkeeping. Together they are an S. -->
+  <path id="entry" fill="#ffffff" d="M804 214L732 362H392a38 38 0 0 0 0 76H540L468 586H392a186 186 0 0 1 0-372z"/>
+  <path fill="#8fd6b4" d="M220 810L292 662H632a38 38 0 0 0 0-76H484L556 438H632a186 186 0 0 1 0 372z"/>
+</svg>

@@ -1,0 +1,52 @@
+name: Site
+
+on:
+  pull_request:
+    paths: [site/**, docs/pictures/**, pnpm-lock.yaml, .github/workflows/site.yml]
+  push:
+    branches: [main]
+    paths: [site/**, docs/pictures/**, pnpm-lock.yaml, .github/workflows/site.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 10
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile --filter site
+      - run: pnpm --filter site build
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: site/dist
+
+  # Publishes only once the repository has the variable PUBLISH_SITE set to "true" and GitHub Pages is switched on.
+  publish:
+    name: Publish
+    if: github.ref == 'refs/heads/main' && vars.PUBLISH_SITE == 'true'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.publish.outputs.page_url }}
+    concurrency: pages
+    steps:
+      - id: publish
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

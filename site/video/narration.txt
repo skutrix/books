@@ -1,0 +1,16 @@
+# What the voice says in the explainer video, one scene a line. The name before the colon is the scene: do not change it.
+
+bills: Every month, you pay for accounting software.
+quiz: And it still hands the work back to you. A hundred and forty-three transactions to sort, with words only an accountant uses.
+turn: But you may already pay for an AI that can do this. Skutrix Books puts Claude Code or Codex to work on your books.
+mail: It starts with your documents. Connect your mailbox, and it picks out the invoices and receipts, and leaves the rest of your mail alone.
+fetch: Some invoices never arrive by email. For those, press Fetch from vendors. Your assistant opens the vendor's website in your own browser, and downloads the invoice.
+match: Now the part that often goes wrong. Here's an invoice for twenty dollars, and four charges for exactly twenty dollars. Skutrix Books compares the amount, the date and the name, and attaches the invoice to the right one.
+propose: Next, your assistant goes through your bank transactions, and proposes a category for each one. Advertising. Office supplies. Licenses. Software.
+check: But it doesn't approve its own work. A second assistant, in a separate session, checks each proposal against the invoice, and writes down why it agrees.
+ask: And when they can't settle something, they ask you. Was this the chat plan, or credit for your product? You pick the answer, and it goes in the books.
+statement: When the month is over, add your bank statement. Every line and both balances have to add up. Once your books agree with the bank, the month is marked as reconciled.
+report: So your profit and loss is there when you need it, and you didn't have to type it in.
+chat: You can also ask questions. Why is hosting up this year? What's missing before tax time? It answers from your actual books, and shows you the gaps to close before you see your accountant.
+private: And your books stay in a folder on your own computer.
+end: Skutrix Books. Your AI assistant does the bookkeeping. You make the decisions. And it's free for your own business.

@@ -1,0 +1,34 @@
+TITLE
+Skutrix Books: Claude Code or Codex does your bookkeeping, you decide
+
+DESCRIPTION
+Your AI assistant does the bookkeeping. You make the decisions. Skutrix Books puts Claude Code or Codex to work on your business's books, on your own computer.
+
+It collects invoices from your email and from vendors' websites, matches each one to its payment, proposes a category for every bank transaction, and checks your books against the bank statement. One assistant proposes and a second one checks. What they cannot settle comes to you as a question.
+
+Download it for Windows, Mac or Linux: https://skutrix.github.io/books/download/
+How to set it up, step by step: https://skutrix.github.io/books/start/
+More about it: https://skutrix.github.io/books/
+
+Free for your own business. You need Claude Code or Codex with your own subscription.
+
+CHAPTERS
+0:00 Why bookkeeping is still your job
+0:22 Invoices from your email and vendors' websites
+0:42 Four $20 charges, one invoice
+0:56 One assistant proposes
+1:07 A second one checks
+1:17 They ask, you decide
+1:28 Reconciling with the bank statement
+1:39 Reports, and asking your books
+1:57 On your own computer
+
+GOOD TO KNOW
+This is an early version. It keeps books in US dollars, and does not do payroll or tax filing yet. Neither Skutrix Books nor your assistant is an accountant: have a professional look before you file taxes.
+
+The company, people and figures in this video are invented. The narration is an AI voice.
+
+#bookkeeping #ClaudeCode #smallbusiness
+
+TAGS
+bookkeeping, AI bookkeeping, Claude Code, Codex, MCP, accounting software, small business accounting, startup bookkeeping, solo founder, bank reconciliation, invoice matching, Stripe bookkeeping, source-available

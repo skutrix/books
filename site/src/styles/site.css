@@ -1,0 +1,114 @@
+/* The app's own colors and typeface (web/src/index.css), with a dark version of each. */
+:root {
+  color-scheme: light dark;
+  --ink: light-dark(#17211d, #e8efeb);
+  --muted: light-dark(#5a6761, #a3b1aa);
+  --line: light-dark(#dbe3de, #2c3a34);
+  --surface: light-dark(#ffffff, #121a17);
+  --paper: light-dark(#f5f8f6, #18221e);
+  --accent: light-dark(#1f6b4f, #8fd6b4);
+  --on-accent: light-dark(#ffffff, #10211a);
+  --accent-soft: light-dark(#e6f2ec, #1d3a2e);
+  --font: 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif;
+
+  --sl-font: var(--font);
+  --sl-color-text: var(--ink);
+  --sl-color-white: var(--ink);
+  --sl-color-text-accent: var(--accent);
+  --sl-color-accent: var(--accent);
+  --sl-color-bg: var(--surface);
+  --sl-color-bg-nav: var(--surface);
+  --sl-color-hairline: var(--line);
+  --sl-color-hairline-shade: var(--line);
+  --sl-content-width: 44rem;
+  --sl-nav-height: 4rem;
+}
+:root[data-theme='light'] {
+  color-scheme: light;
+}
+:root[data-theme='dark'] {
+  color-scheme: dark;
+}
+
+.site-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  height: 100%;
+  width: 100%;
+  max-width: 68rem;
+  margin: 0 auto;
+}
+.site-header a {
+  color: var(--ink);
+  text-decoration: none;
+}
+.site-header .brand {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.site-header nav {
+  display: flex;
+  gap: 1.5rem;
+}
+.site-header nav a {
+  padding: 0.5rem 0;
+  white-space: nowrap;
+}
+.site-header nav a:hover,
+.site-header nav a[aria-current] {
+  color: var(--accent);
+}
+@media (width < 34rem) {
+  .site-header .brand span {
+    display: none;
+  }
+  .site-header nav {
+    gap: 1.1rem;
+  }
+}
+
+.site-footer {
+  margin-top: 4rem;
+  padding: 1.5rem 0 3rem;
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+.site-footer p {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 1.5rem;
+  margin: 0 0 0.75rem;
+}
+.site-footer a {
+  color: var(--ink);
+}
+
+/* Starlight gives a page without a list of guides the width of a front page, too wide to read. */
+.main-pane {
+  --sl-content-width: 44rem;
+}
+.sl-markdown-content img {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.sl-markdown-content img.panel {
+  width: 21rem;
+}
+.sl-markdown-content h2 {
+  margin-top: 3rem;
+}
+.starlight-aside--note {
+  --sl-color-asides-border: var(--accent);
+  --sl-color-asides-text-accent: var(--accent);
+  background: var(--accent-soft);
+  border-color: var(--accent);
+}
+.starlight-aside--note .starlight-aside__title {
+  color: var(--accent);
+}
