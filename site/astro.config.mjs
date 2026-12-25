@@ -13,7 +13,7 @@ export default defineConfig({
       // One guide needs neither a search box nor a list of guides. Both come from Starlight when there are more.
       pagefind: false,
       routeMiddleware: './src/route.ts',
-      components: { Header: './src/components/Header.astro', Footer: './src/components/Footer.astro' },
+      components: { Head: './src/components/Head.astro', Header: './src/components/Header.astro', Footer: './src/components/Footer.astro' },
     }),
   ],
 })

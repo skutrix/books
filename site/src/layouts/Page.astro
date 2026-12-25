@@ -1,11 +1,13 @@
 ---
 import Footer from '../components/Footer.astro'
 import Header from '../components/Header.astro'
+import Meta from '../components/Meta.astro'
 import { to } from '../links'
 import '../styles/site.css'
 import '../styles/page.css'
 
-const { title, description } = Astro.props
+const { title, description, facts } = Astro.props
+const address = new URL(Astro.url.pathname, Astro.site).href
 ---
 
 <!doctype html>
@@ -17,8 +19,14 @@ const { title, description } = Astro.props
     <meta name="description" content={description} />
     <meta property="og:title" content={title} />
     <meta property="og:description" content={description} />
-    <link rel="canonical" href={new URL(Astro.url.pathname, Astro.site)} />
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content={address} />
+    <meta property="og:site_name" content="Skutrix Books" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="canonical" href={address} />
     <link rel="icon" href={to('icon.svg')} type="image/svg+xml" />
+    <Meta />
+    {facts && <script is:inline type="application/ld+json" set:html={JSON.stringify(facts).replaceAll('<', '\\u003c')} />}
   </head>
   <body>
     <a class="skip" href="#main">Skip to the text</a>
