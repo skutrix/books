@@ -59,7 +59,7 @@ const notYet = ['Payroll', 'Tax forms and filing', 'Direct bank connections', 'B
       <a href={to('start/')}>How to set it up</a>
       <span class="quiet">Free for your own business. Windows, Mac and Linux.</span>
     </div>
-    <video controls preload="none" poster={cover.src} width="1920" height="1080" aria-label="Skutrix Books explained in two minutes">
+    <video controls playsinline preload="metadata" poster={cover.src} width="1920" height="1080" aria-label="Skutrix Books explained in two minutes">
       <source src={to('video/explainer.mp4')} type="video/mp4" />
       <track kind="captions" src={to('video/explainer.vtt')} srclang="en" label="English" />
     </video>
