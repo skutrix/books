@@ -61,7 +61,8 @@ const notYet = ['Payroll', 'Tax forms and filing', 'Direct bank connections', 'B
     </div>
     <video controls playsinline preload="metadata" poster={cover.src} width="1920" height="1080" aria-label="Skutrix Books explained in two minutes">
       <source src={to('video/explainer.mp4')} type="video/mp4" />
-      <track kind="captions" src={to('video/explainer.vtt')} srclang="en" label="English" />
+      {/* No srclang: with an English one, Safari on iOS 27 refuses the whole video. */}
+      <track kind="captions" src={to('video/explainer.vtt')} label="English" />
     </video>
     <p class="quiet note">Two minutes, with sound. Captions are in the player.</p>
   </section>
