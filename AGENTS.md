@@ -72,7 +72,7 @@ If you are unsure, put the decision in `core` with a test and keep the caller th
 - **S1** Secrets live in the operating system's secret store through `SecretStore`. Never in the database, a file, a log, an error or an API answer.
 - **S2** The server listens on this computer only, and every route needs a token.
 - **S3** No telemetry. Nothing leaves the computer except to a service the owner connected, and then only what that service needs. Say so in the pull request when you add a destination.
-- **S4** Connections to mail, banks and vendors only read. One thing may be made elsewhere, after the owner turned it on and for each invoice they choose: a payment link, with credentials that can do nothing else.
+- **S4** Connections to mail, banks and vendors only read. Two things go out, each after the owner turned it on and for each invoice they choose: a payment link, made with credentials that can do nothing else, and an email with the invoice.
 - **S5** **Test data is invented.** No real names, invoice numbers, card endings, account numbers or addresses, not even your own and not even in a comment. Use Acme Inc, Jane Doe, `example.com` and round numbers. An invented key says so (`rk_test_an_invented_key`), or scanners take it for a real one.
 
 ### Interface (U)

@@ -127,6 +127,7 @@ impl World {
             connectors: Some(vec![Arc::new(skutrix_books_server::connectors::stripe::StripeApi::new(stripe))]),
             vendor_feeds: None,
             mail: None,
+            smtp: None,
             clis: None,
             shell: None,
             releases: None,

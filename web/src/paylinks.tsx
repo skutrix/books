@@ -1,6 +1,6 @@
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { Copy, CreditCard, KeyRound } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { useState } from 'react'
 import { api, money, type Company, type InvoicePageData, type PaySetup } from './api'
 import { CredentialPanel } from './connection'
 import { when } from './format'
@@ -15,16 +15,11 @@ export const usePaySetup = (company: Company) => useQuery({ queryKey: ['pay-link
 export const payService = (setup: PaySetup) => setup.accounts.find((a) => a.bank_account_id === setup.connection?.bank_account_id)?.api.service ?? setup.services.join(' or ')
 
 /** Turns payment links on and off, in the invoice settings. */
-export function PayLinkSettings({ company, first }: { company: Company; /** Whether the owner came for this part of the page. */ first: boolean }) {
+export function PayLinkSettings({ company }: { company: Company }) {
   const refresh = useRefresh()
   const notify = useNotify()
   const setup = usePaySetup(company)
   const [asking, setAsking] = useState(false)
-  const here = useRef<HTMLDivElement>(null)
-  const ready = setup.data !== undefined
-  useEffect(() => {
-    if (first && ready) here.current?.scrollIntoView({ block: 'center' })
-  }, [first, ready])
   const [chosen, setChosen] = useState<number | null>(null)
   const account = setup.data?.accounts.find((a) => a.bank_account_id === (chosen ?? setup.data.connection?.bank_account_id)) ?? setup.data?.accounts[0]
   const on = useMutation({
@@ -44,48 +39,46 @@ export function PayLinkSettings({ company, first }: { company: Company; /** Whet
   const { connection, accounts } = setup.data
   const service = payService(setup.data)
   return (
-    <div ref={here}>
-      <Section title={`Pay with ${service}`}>
-        <div className="space-y-3">
-          <p className="text-muted">
-            {connection
-              ? `On, with a ${connection.credential_hint}. Payments arrive in ${connection.bank_account} and pay their invoice by themselves.`
-              : `Add a link to an invoice, so that the customer can pay it by card. Off until you turn it on. ${service} then gets the invoice’s number, your company’s name and the amount, not who the customer is.`}
-          </p>
-          {!connection && accounts.length === 0 && (
-            <>
-              <p className="text-muted">Your books need a {service} account first, because that is where the money arrives.</p>
-              <Button onClick={() => go('/platforms')}>Add {service} under Platforms</Button>
-            </>
-          )}
-          {accounts.length > 1 && (
-            <Field label="Where the money arrives">
-              <Select value={account?.bank_account_id} onChange={(e) => setChosen(Number(e.target.value))}>
-                {accounts.map((a) => (
-                  <option key={a.bank_account_id} value={a.bank_account_id}>
-                    {a.name}
-                  </option>
-                ))}
-              </Select>
-            </Field>
-          )}
-          {account && (
-            <div className="flex gap-2">
-              <Button icon={connection ? KeyRound : CreditCard} onClick={() => setAsking(true)}>
-                {connection ? 'Replace the key' : 'Turn on'}
+    <Section title={`Pay with ${service}`}>
+      <div className="space-y-3">
+        <p className="text-muted">
+          {connection
+            ? `On, with a ${connection.credential_hint}. Payments arrive in ${connection.bank_account} and pay their invoice by themselves.`
+            : `Add a link to an invoice, so that the customer can pay it by card. Off until you turn it on. ${service} then gets the invoice’s number, your company’s name and the amount, not who the customer is.`}
+        </p>
+        {!connection && accounts.length === 0 && (
+          <>
+            <p className="text-muted">Your books need a {service} account first, because that is where the money arrives.</p>
+            <Button onClick={() => go('/platforms')}>Add {service} under Platforms</Button>
+          </>
+        )}
+        {accounts.length > 1 && (
+          <Field label="Where the money arrives">
+            <Select value={account?.bank_account_id} onChange={(e) => setChosen(Number(e.target.value))}>
+              {accounts.map((a) => (
+                <option key={a.bank_account_id} value={a.bank_account_id}>
+                  {a.name}
+                </option>
+              ))}
+            </Select>
+          </Field>
+        )}
+        {account && (
+          <div className="flex gap-2">
+            <Button icon={connection ? KeyRound : CreditCard} onClick={() => setAsking(true)}>
+              {connection ? 'Replace the key' : 'Turn on'}
+            </Button>
+            {connection && (
+              <Button busy={off.isPending} onClick={() => window.confirm('Turn payment links off? Links that are not paid yet stop working, and the key is forgotten.') && off.mutate()}>
+                Turn off
               </Button>
-              {connection && (
-                <Button busy={off.isPending} onClick={() => window.confirm('Turn payment links off? Links that are not paid yet stop working, and the key is forgotten.') && off.mutate()}>
-                  Turn off
-                </Button>
-              )}
-            </div>
-          )}
-          <ErrorNote error={off.error} />
-        </div>
-        {asking && account && <CredentialPanel name={account.name} service={account.api} connect={on.mutate} busy={on.isPending} error={on.error} replacing={connection !== null} close={() => setAsking(false)} />}
-      </Section>
-    </div>
+            )}
+          </div>
+        )}
+        <ErrorNote error={off.error} />
+      </div>
+      {asking && account && <CredentialPanel name={account.name} service={account.api} connect={on.mutate} busy={on.isPending} error={on.error} replacing={connection !== null} close={() => setAsking(false)} />}
+    </Section>
   )
 }
 

@@ -224,6 +224,7 @@ impl World {
             connectors: Some(vec![Arc::new(GooglePlay::new(format!("{base}/google/token"), base.clone())), Arc::new(AppStore::new(base.clone(), Rates::new(base.clone(), base.clone())))]),
             vendor_feeds: Some(vec![Arc::new(Microsoft::new(base.clone(), base.clone()))]),
             mail: None,
+            smtp: None,
             clis: None,
             shell: None,
             releases: None,

@@ -1,9 +1,10 @@
 import { useMutation, useQuery } from '@tanstack/react-query'
-import { Ban, BookOpen, Coins, Copy, Ellipsis, FileDown, Pencil, Send, Trash2, Undo2 } from 'lucide-react'
+import { Ban, BookOpen, Coins, Copy, Ellipsis, FileDown, Mail, Pencil, Send, Trash2, Undo2 } from 'lucide-react'
 import { useState } from 'react'
 import { api, money, type Company, type CreditNote, type InvoicePageData } from '../api'
 import { day, plainAmount, toCents, today, when } from '../format'
 import { InvoiceStanding, PaymentPanel, Payments, useInvoiceSetup, useSavePdf } from '../invoicing'
+import { SendPanel, SentEmails } from '../invoicemail'
 import { PayLinkSection, payService, usePaySetup } from '../paylinks'
 import { useRefresh } from '../refresh'
 import { go, goBack } from '../router'
@@ -49,7 +50,7 @@ function IssuePanel({ company, invoice, close }: { company: Company; invoice: In
   const issue = useMutation({
     mutationFn: () => api<InvoicePageData>(`/companies/${company.id}/invoices/${invoice.id}/issue`, { method: 'POST', body: { pay_link } }),
     onSuccess: (issued) => {
-      notify(issued.pay_link_problem ? `Issued ${issued.number}, but without a payment link: ${issued.pay_link_problem}` : `Issued ${issued.number}. Save it as a PDF to send it.`)
+      notify(issued.pay_link_problem ? `Issued ${issued.number}, but without a payment link: ${issued.pay_link_problem}` : `Issued ${issued.number}. Send it by email or save it as a PDF.`)
       close()
     },
     onSettled: refresh,
@@ -145,7 +146,7 @@ function CreditNotePanel({ company, invoice, close }: { company: Company; invoic
 /** The app itself acts for the owner. */
 const who = (label: string | null) => (label === 'local-ui' ? 'you' : label)
 
-type Panel = { what: 'issue' | 'payment' | 'credit' | 'void' } | { what: 'void-note'; note: CreditNote } | null
+type Panel = { what: 'issue' | 'send' | 'payment' | 'credit' | 'void' } | { what: 'void-note'; note: CreditNote } | null
 
 export function InvoicePage({ company, id }: { company: Company; id: number }) {
   const refresh = useRefresh()
@@ -194,6 +195,11 @@ export function InvoicePage({ company, id }: { company: Company; id: number }) {
         <Button icon={FileDown} busy={save.isPending} onClick={() => save.mutate(`invoices/${id}`)}>
           Save as PDF
         </Button>
+        {open && (
+          <Button icon={Mail} onClick={() => setPanel({ what: 'send' })}>
+            Send by email
+          </Button>
+        )}
         {draft && (
           <>
             <Button icon={Pencil} onClick={() => go(`/invoices/${id}/edit`)}>
@@ -242,6 +248,7 @@ export function InvoicePage({ company, id }: { company: Company; id: number }) {
           </Notice>
         ))}
       </div>
+      {panel?.what === 'send' && <SendPanel company={company} invoice={i} close={close} />}
       {panel?.what === 'issue' && <IssuePanel company={company} invoice={i} close={close} />}
       {panel?.what === 'payment' && <PaymentPanel company={company} customer={i.customer_id} invoice={i} close={close} />}
       {panel?.what === 'credit' && <CreditNotePanel company={company} invoice={i} close={close} />}
@@ -280,6 +287,7 @@ export function InvoicePage({ company, id }: { company: Company; id: number }) {
             </Notice>
           )}
           {open && i.owed_cents > 0 && <PayLinkSection company={company} invoice={i} />}
+          {i.emails.length > 0 && <SentEmails emails={i.emails} />}
           {i.credit_notes.length > 0 && (
             <Section title="Credit notes">
               <Table cols={['', 'w-24', 'w-9', 'w-9']}>

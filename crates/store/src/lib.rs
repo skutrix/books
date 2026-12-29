@@ -17,6 +17,7 @@ mod fetch;
 mod filing;
 mod export;
 mod intake;
+mod invoicemail;
 mod invoices;
 mod mailbox;
 mod missing;
@@ -62,6 +63,7 @@ pub use platforms::{AccountChoice, AlreadyBooked, OfferedAccount, OfferedOption,
 pub use providers::{Billing, ProviderPatch, ProviderSetting};
 pub use position::{dollars, Position, PositionProblem};
 pub use intake::{DocumentCandidate, DocumentHit, DocumentPage, DocumentSearch, IntakeOptions, IntakeOutcome, Rejection, MATCH_DAYS};
+pub use invoicemail::{InvoiceEmail, InvoiceLetter, MailSending};
 pub use invoices::{BillTo, CreditLine, CreditNote, CreditNoteDraft, Invoice, InvoiceDraft, InvoiceLine, InvoiceLineDraft, InvoicePage, Letterhead, Paper, PaperLine, PaperOf};
 pub use mailbox::{MailIgnore, Mailbox, MailboxCheck, MailboxMessage, NewMailbox};
 pub use missing::{AccountDocumentRule, MissingDocument, MissingFilter, MissingReport, UndocumentedEntry};

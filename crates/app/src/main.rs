@@ -119,7 +119,7 @@ impl Shell for Desktop {
 
 fn config(app: &AppHandle, data_dir: PathBuf, port: u16) -> Config {
     let shell: Arc<dyn Shell> = Arc::new(Desktop(app.clone()));
-    Config { data_dir, addr: SocketAddr::from(([127, 0, 0, 1], port)), web_dir: None, run_harness: true, secrets: None, connectors: None, vendor_feeds: None, mail: None, clis: None, shell: Some(shell), releases: None }
+    Config { data_dir, addr: SocketAddr::from(([127, 0, 0, 1], port)), web_dir: None, run_harness: true, secrets: None, connectors: None, vendor_feeds: None, mail: None, smtp: None, clis: None, shell: Some(shell), releases: None }
 }
 
 /// Starts the backend on the port chosen for these books, or on a free one if that is taken. The UI then says so.

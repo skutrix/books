@@ -48,7 +48,7 @@ An agent adds a file by name from `<data dir>/inbox/`, or sends its content. The
 
 Most vendors send invoices and receipts by email. In Settings, under Connections, the owner connects a mailbox (IMAP, with an app password) and the app collects what is there.
 
-- The mailbox is opened read-only (`EXAMINE`, `BODY.PEEK`): nothing is marked read, moved, deleted or sent.
+- The mailbox is opened read-only (`EXAMINE`, `BODY.PEEK`): nothing is marked read, moved, deleted or sent. Sending invoices is a separate choice (see Invoices).
 - Only messages that a search for attachments or billing words finds are fetched. Attachments (PDF, Word, photographed receipts) and, where a message has none, the message text itself are read by the same rules as any file; only what reads as a financial document is kept, and nothing else leaves a trace in the books.
 - What is kept goes through the usual intake: duplicates are skipped, and each document is attached to its payment where the rules can tell.
 - The password is kept in the operating system's secret store, never in the books, and is sent only to the mail server. Connecting and disconnecting are the owner's; agents can only ask for a check (`check_mailboxes`) and see the documents kept, not the mail.
@@ -181,7 +181,8 @@ The Invoices page holds customers, products with prices, sales tax rates, and th
 - **Correcting a payment** moves it to other invoices or to another account. One that is not from the bank can be taken off. The entries an invoice rests on cannot be reversed in the journal, because the two would no longer agree.
 - **Owed to you** lists what each customer owes by how late it is and, on the accrual basis, says when the ledger's account differs from the unpaid invoices.
 - **Pay with Stripe** is off until the owner turns it on in the invoice settings, with a second restricted key that can only write Payment Links. The owner then chooses for each invoice whether to add a link. Stripe gets the invoice's number, the company's name and the amount, never the customer. A link takes one payment of what is owed, and is closed when the invoice is paid another way, credited or voided. The payment comes in with the Stripe account's other lines (`crates/server/src/paylinks.rs`) and pays the invoice when it holds the number and the exact amount, so it is not counted as a sale as well. A line that names such an invoice and does not fit, a refund among them, waits for the owner.
-- An invoice is not sent by the app. The company's own invoice PDFs are turned away as documents, so they are not taken for bills.
+- **Sending by email** is off until the owner turns it on in the invoice settings, for a mailbox that is connected already. The invoice goes over SMTP, always encrypted, with its PDF attached and the payment link in the text. The owner reads and can change each email before pressing Send; assistants cannot send. The app writes a reminder instead once an invoice that was sent is late. What was sent, to whom and when stays with the invoice. If the mail server gives no answer, the message says to look in the sent mail first (`crates/server/src/mailsend.rs`).
+- The company's own invoice PDFs are turned away as documents, so they are not taken for bills.
 
 ## Agent jobs
 

@@ -18,7 +18,7 @@ struct World {
 impl World {
     async fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let config = Config { data_dir: dir.path().join("data"), addr: SocketAddr::from(([127, 0, 0, 1], 0)), web_dir: None, run_harness: false, secrets: None, connectors: None, vendor_feeds: None, mail: None, clis: None, shell: None, releases: None };
+        let config = Config { data_dir: dir.path().join("data"), addr: SocketAddr::from(([127, 0, 0, 1], 0)), web_dir: None, run_harness: false, secrets: None, connectors: None, vendor_feeds: None, mail: None, smtp: None, clis: None, shell: None, releases: None };
         let running = start(config).await.unwrap();
         let fake = CliSpec { name: "Fake".into(), program: env!("CARGO_BIN_EXE_skutrix-books-fake-agent").into(), chat_args: ["--mode", "chat"].map(String::from).to_vec(), key_vars: vec!["SKUTRIX_BOOKS_FAKE_KEY".into()], ..CliSpec::claude() };
         let config = ChatConfig { mcp_url: format!("http://{}/mcp", running.addr), dir: dir.path().join("chat"), clis: BTreeMap::from([("fake".into(), fake)]) };

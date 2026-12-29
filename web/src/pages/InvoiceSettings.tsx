@@ -1,9 +1,10 @@
 import { useMutation } from '@tanstack/react-query'
 import { ImageUp, Trash2 } from 'lucide-react'
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { api, base64Of, type Account, type Company, type InvoiceSetup } from '../api'
 import { AccountPicker } from '../combobox'
 import { useAccounts, useInvoiceSetup, useSettled } from '../invoicing'
+import { SendingSettings } from '../invoicemail'
 import { PayLinkSettings } from '../paylinks'
 import { useRefresh } from '../refresh'
 import { goBack } from '../router'
@@ -33,6 +34,11 @@ function SettingsForm({ company, part, setup, accounts }: { company: Company; pa
   const [terms, setTerms] = useState(String(form.terms_days))
   const [first, setFirst] = useState(String(form.first_number))
   const file = useRef<HTMLInputElement>(null)
+  const extras = useRef<HTMLDivElement>(null)
+  // Opened from an invoice for one of the parts below the form.
+  useEffect(() => {
+    if (part) extras.current?.scrollIntoView({ block: 'center' })
+  }, [part])
   const base = `/companies/${company.id}`
   const text = (key: 'name' | 'address' | 'contact' | 'tax_id' | 'payment_instructions' | 'footer' | 'prefix' | 'color') => ({ value: form[key], onChange: (e: { target: { value: string } }) => setForm({ ...form, [key]: e.target.value }) })
   const terms_days = whole(terms)
@@ -142,7 +148,10 @@ function SettingsForm({ company, part, setup, accounts }: { company: Company; pa
             Save
           </Button>
         </form>
-        <PayLinkSettings company={company} first={part === 'pay'} />
+        <div ref={extras} className="space-y-8">
+          <PayLinkSettings company={company} />
+          <SendingSettings company={company} />
+        </div>
       </div>
       <section aria-label="Sample invoice" className="min-h-[40rem] rounded-md bg-paper p-4">
         <ErrorNote error={sample.error} />

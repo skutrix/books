@@ -900,9 +900,22 @@ export type InvoicePageData = Invoice & {
   customer_credit_cents: number
   /** The link it can be paid with, while it is owed. */
   pay_link: { url: string; amount_cents: number; on_pdf: boolean; created_at: string } | null
+  /** Every time it was sent by email, newest first. */
+  emails: InvoiceEmail[]
   /** Why no link could be made, right after issuing with one. */
   pay_link_problem?: string
   deposits: { bank_transaction_id: number; bank_account: string; posted_date: string; amount_cents: number; description: string; why: InvoiceHint }[]
+}
+
+export type InvoiceEmail = { sender: string; recipients: string; subject: string; body: string; sent_by: string; sent_at: string }
+
+/** An email about an invoice, before the owner changed anything in it. */
+export type InvoiceLetter = { to: string; subject: string; body: string }
+
+/** From which mailbox invoices are sent, and the ones that could. */
+export type SendingSetup = {
+  sending: { mailbox_id: number; address: string; host: string; port: number } | null
+  mailboxes: { mailbox_id: number; address: string; host: string; port: number }[]
 }
 
 /** Whether customers can pay invoices through a payment service. `accounts` are those that such payments can arrive in. */

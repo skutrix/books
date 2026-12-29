@@ -20,7 +20,7 @@ use sqlx::{FromRow, SqliteConnection};
 use crate::customers::{account_for, account_of_kind, block, invalid, next_number, settings, Uses};
 use crate::journal::{post_entry, post_entry_reversing};
 use crate::platforms::{locked_through, parse_day};
-use crate::{not_found, now, InvoiceDeposit, InvoicePayment, InvoiceSettings, PayLink, Store, StoreError, StoreResult};
+use crate::{not_found, now, InvoiceDeposit, InvoiceEmail, InvoicePayment, InvoiceSettings, PayLink, Store, StoreError, StoreResult};
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct InvoiceLineDraft {
@@ -156,6 +156,8 @@ pub struct InvoicePage {
     pub customer_credit_cents: i64,
     /// The link it can be paid with, when one was made and it is still owed.
     pub pay_link: Option<PayLink>,
+    /// Every time it was sent by email, newest first.
+    pub emails: Vec<InvoiceEmail>,
     /// Deposits at the bank that are not in the books yet and may be for this invoice.
     pub deposits: Vec<InvoiceDeposit>,
 }
@@ -439,6 +441,7 @@ async fn invoice_page(conn: &mut SqliteConnection, company_id: i64, id: i64, tod
     let payments = crate::payments::payments_where(conn, company_id, "p.id IN (SELECT payment_id FROM payment_applications WHERE invoice_id = ?2)", id).await?;
     let deposits = if row.owed_cents() > 0 { crate::payments::deposits_for(conn, company_id, &row).await? } else { Vec::new() };
     let pay_link = if row.owed_cents() > 0 { crate::paylinks::pay_link(conn, id).await? } else { None };
+    let emails = crate::invoicemail::emails_of(conn, id).await?;
     Ok(InvoicePage {
         invoice: row.listed(today)?,
         taxes: stored(&row.taxes)?,
@@ -462,6 +465,7 @@ async fn invoice_page(conn: &mut SqliteConnection, company_id: i64, id: i64, tod
             .collect(),
         customer_credit_cents,
         pay_link,
+        emails,
         deposits,
     })
 }

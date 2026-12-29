@@ -262,7 +262,7 @@ async fn keep(store: &Store, actor: &Actor, company: i64, of: PaperOf) {
 }
 
 /// The PDF and its name: the kept file, or one drawn now.
-async fn pdf(store: &Store, actor: &Actor, company: i64, of: PaperOf) -> Result<(String, Vec<u8>), ApiError> {
+pub(crate) async fn pdf(store: &Store, actor: &Actor, company: i64, of: PaperOf) -> Result<(String, Vec<u8>), ApiError> {
     let paper = store.paper(company, of).await?;
     let name = invoicepdf::filename(&paper);
     if let Some(kept) = store.invoice_file(company, of).await? {
