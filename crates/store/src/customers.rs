@@ -429,7 +429,7 @@ impl Store {
 
     /// Changes a customer. Issued invoices keep the name and address they were issued with.
     pub async fn update_customer(&self, actor: &Actor, company_id: i64, id: i64, draft: &CustomerDraft) -> StoreResult<Customer> {
-        ensure(actor, Action::Administer)?;
+        ensure(actor, Action::Propose)?;
         self.customer(company_id, id).await?;
         {
             let _guard = self.write.lock().await;
@@ -447,7 +447,7 @@ impl Store {
 
     /// Adds a product, or changes the one with this id. Invoices keep the price they were written with.
     pub async fn save_product(&self, actor: &Actor, company_id: i64, id: Option<i64>, draft: &ProductDraft) -> StoreResult<Product> {
-        ensure(actor, Action::Administer)?;
+        ensure(actor, Action::Propose)?;
         self.company(company_id).await?;
         let name = named(&draft.name, "a product")?;
         let description = block(&draft.description, 1000, "the description")?;

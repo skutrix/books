@@ -584,6 +584,23 @@ async fn an_agent_drafts_an_invoice_the_owner_issues_it_and_a_deposit_pays_it() 
     let (_, second) = h.call(&maker, "draft_invoice", draft).await;
     let issue = |id: &Value| format!("{base}/invoices/{id}/issue");
 
+    // It keeps customers and prices up to date. What it leaves out stays, and it never sees or drops the tax number.
+    let mut whole = customer.clone();
+    whole["tax_id"] = json!("00-0000000");
+    assert_eq!(h.api(&ui, "POST", &format!("{base}/customers/{}", customer["id"]), Some(whole)).await.0, StatusCode::OK);
+    let (is_error, changed) = h.call(&maker, "update_customer", json!({ "customer_id": customer["id"], "email": "pay@example.com" })).await;
+    assert!(!is_error, "{changed}");
+    assert_eq!((&changed["email"], &changed["address"], &changed["tax_id"]), (&json!("pay@example.com"), &json!("2 Example Road"), &json!("")));
+    let (_, kept) = h.api(&ui, "GET", &format!("{base}/customers/{}", customer["id"]), None).await;
+    assert_eq!(kept["customer"]["tax_id"], "00-0000000");
+    let (is_error, added) = h.call(&maker, "save_product", json!({ "name": "Support plan", "unit_price_cents": 25_000, "tax_rate_id": tax["id"] })).await;
+    assert!(!is_error, "{added}");
+    let (_, dearer) = h.call(&maker, "save_product", json!({ "product_id": added["id"], "unit_price_cents": 30_000, "tax_rate_id": 0 })).await;
+    assert_eq!((&dearer["name"], &dearer["unit_price_cents"], &dearer["tax_rate_id"]), (&json!("Support plan"), &json!(30_000), &Value::Null), "{dearer}");
+    assert!(h.call(&maker, "save_product", json!({ "name": "No price" })).await.0);
+    assert!(h.call(&reviewer, "save_product", json!({ "name": "Support plan", "unit_price_cents": 1 })).await.0);
+    assert_eq!(h.api(&maker, "POST", &format!("{base}/tax-rates"), Some(json!({ "name": "Other", "rate_ppm": 1 }))).await.0, StatusCode::FORBIDDEN);
+
     // Issuing is the owner's. The reviewer cannot draft either.
     assert_eq!(h.api(&maker, "POST", &issue(&first["id"]), None).await.0, StatusCode::FORBIDDEN);
     assert!(!h.tools(&maker).await.iter().any(|t| t.contains("issue")) && !h.tools(&reviewer).await.contains(&"draft_invoice".to_string()));
