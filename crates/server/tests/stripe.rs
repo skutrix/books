@@ -7,14 +7,15 @@ use std::sync::{Arc, Mutex};
 
 use skutrix_books_server::secrets::{MemorySecrets, SecretStore};
 use skutrix_books_server::{start, Config, Running};
-use axum::extract::{Query, State};
+use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
-use axum::routing::get;
-use axum::{Json, Router};
+use axum::routing::{get, post};
+use axum::{Form, Json, Router};
 use reqwest::Client;
 use serde_json::{json, Value};
 
 const KEY: &str = "rk_test_an_invented_key_UvWx";
+const LINKS_KEY: &str = "rk_test_an_invented_key_for_links";
 
 /// What the stand-in Stripe holds and what it was asked.
 #[derive(Default)]
@@ -24,6 +25,9 @@ struct Fake {
     transactions: Vec<Value>,
     pending_cents: i64,
     queries: Vec<HashMap<String, String>>,
+    /// Every payment link asked for, and the ones closed.
+    links: Vec<HashMap<String, String>>,
+    closed: Vec<String>,
 }
 
 type Shared = Arc<Mutex<Fake>>;
@@ -49,6 +53,33 @@ async fn list(State(fake): State<Shared>, headers: HeaderMap, Query(query): Quer
     }
     let page: Vec<Value> = matching.iter().take(2).map(|t| (*t).clone()).collect();
     (StatusCode::OK, Json(json!({ "object": "list", "has_more": matching.len() > 2, "data": page })))
+}
+
+async fn links(State(fake): State<Shared>, headers: HeaderMap) -> (StatusCode, Json<Value>) {
+    let mut fake = fake.lock().unwrap();
+    fake.key = LINKS_KEY.into();
+    let refusal = denied(&headers, &fake);
+    fake.key = KEY.into();
+    refusal.unwrap_or((StatusCode::OK, Json(json!({ "object": "list", "data": [] }))))
+}
+
+async fn make_link(State(fake): State<Shared>, headers: HeaderMap, Form(form): Form<HashMap<String, String>>) -> (StatusCode, Json<Value>) {
+    if let (StatusCode::UNAUTHORIZED, refusal) = links(State(fake.clone()), headers).await {
+        return (StatusCode::UNAUTHORIZED, refusal);
+    }
+    let mut fake = fake.lock().unwrap();
+    if form["line_items[0][price_data][unit_amount]"] == "100" {
+        return (StatusCode::BAD_REQUEST, Json(json!({ "error": { "message": "The amount is too small." } })));
+    }
+    fake.links.push(form);
+    let id = fake.links.len();
+    (StatusCode::OK, Json(json!({ "id": format!("plink_{id}"), "url": format!("https://pay.example.com/{id}") })))
+}
+
+async fn close_link(State(fake): State<Shared>, Path(id): Path<String>, Form(form): Form<HashMap<String, String>>) -> Json<Value> {
+    assert_eq!(form["active"], "false");
+    fake.lock().unwrap().closed.push(id);
+    Json(json!({}))
 }
 
 async fn balance(State(fake): State<Shared>, headers: HeaderMap) -> (StatusCode, Json<Value>) {
@@ -80,7 +111,7 @@ struct World {
 impl World {
     async fn new() -> Self {
         let fake: Shared = Arc::new(Mutex::new(Fake { key: KEY.into(), ..Default::default() }));
-        let app = Router::new().route("/v1/balance_transactions", get(list)).route("/v1/balance", get(balance)).with_state(fake.clone());
+        let app = Router::new().route("/v1/balance_transactions", get(list)).route("/v1/balance", get(balance)).route("/v1/payment_links", get(links).post(make_link)).route("/v1/payment_links/{id}", post(close_link)).with_state(fake.clone());
         let listener = tokio::net::TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0))).await.unwrap();
         let stripe = format!("http://{}", listener.local_addr().unwrap());
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -348,4 +379,86 @@ async fn disconnecting_removes_the_key() {
     let (_, lines) = w.api(&ui, "GET", &format!("/companies/{company}/bank-transactions?bank_account_id={}", stripe["id"]), None).await;
     assert_eq!(lines.as_array().unwrap().len(), 2);
     let _: &dyn SecretStore = w.secrets.as_ref();
+}
+
+#[tokio::test]
+async fn an_invoice_is_paid_through_a_link_once_the_owner_turned_links_on() {
+    let world = World::new().await;
+    let ui = world.running.ui_token.clone();
+    let maker = world.token("maker").await;
+    let (_, company) = world.api(&ui, "POST", "/companies", Some(json!({ "name": "Acme Inc", "entity_type": "c_corp", "tax_basis": "accrual" }))).await;
+    let base = format!("/companies/{}", company["id"]);
+    let post = async |path: String, body: Value| world.api(&ui, "POST", &format!("{base}{path}"), Some(body)).await;
+
+    let (_, setup) = world.api(&ui, "GET", &format!("{base}/pay-links"), None).await;
+    assert_eq!((&setup["connection"], &setup["accounts"], &setup["services"]), (&Value::Null, &json!([]), &json!(["Stripe"])));
+    let (_, platforms) = world.api(&ui, "GET", &format!("{base}/platforms"), None).await;
+    let offer = platforms["offers"].as_array().unwrap().iter().find(|o| o["feed"] == "stripe").unwrap().clone();
+    let mut chosen = serde_json::Map::new();
+    for account in offer["accounts"].as_array().unwrap().iter().filter(|a| a["suggested"].is_object()) {
+        chosen.insert(account["role"].as_str().unwrap().into(), account["suggested"].clone());
+    }
+    let (status, stripe) = post("/platforms".into(), json!({ "feed": "stripe", "clearing": chosen.remove("clearing"), "accounts": chosen, "options": {} })).await;
+    assert_eq!(status, StatusCode::OK, "{stripe}");
+    let account = &stripe["bank_account_id"];
+
+    let (_, customer) = post("/customers".into(), json!({ "name": "Globex LLC" })).await;
+    let draft = async |cents: i64| {
+        let draft = json!({ "customer_id": customer["id"], "issue_date": "2026-01-02", "lines": [{ "description": "Consulting", "quantity": 1000, "unit_price_cents": cents }] });
+        let (status, page) = post("/invoices".into(), draft).await;
+        assert_eq!(status, StatusCode::OK, "{page}");
+        page["id"].clone()
+    };
+
+    // Off until the owner turns it on, with a key that can do nothing else.
+    let first = draft(50_000).await;
+    let (_, issued) = post(format!("/invoices/{first}/issue"), json!({ "pay_link": true })).await;
+    assert!(issued["state"] == "unpaid" && issued["pay_link_problem"].as_str().unwrap().contains("not turned on"), "{issued}");
+    let on = |key: &str| json!({ "bank_account_id": account, "credentials": { "api_key": key } });
+    assert!(post("/pay-links".into(), on("sk_test_an_invented_key_for_all")).await.1["error"].as_str().unwrap().contains("can move money"));
+    assert_ne!(post("/pay-links".into(), on("rk_test_an_invented_key_refused")).await.0, StatusCode::OK);
+    assert_eq!(world.api(&maker, "POST", &format!("{base}/pay-links"), Some(on(LINKS_KEY))).await.0, StatusCode::FORBIDDEN);
+    let (status, setup) = post("/pay-links".into(), on(LINKS_KEY)).await;
+    assert_eq!((status, &setup["connection"]["bank_account_id"]), (StatusCode::OK, account), "{setup}");
+    assert!(!setup.to_string().contains(LINKS_KEY));
+
+    let (status, page) = post(format!("/invoices/{first}/pay-link"), json!({})).await;
+    assert_eq!((status, &page["pay_link"]["url"], &page["pay_link"]["on_pdf"]), (StatusCode::OK, &json!("https://pay.example.com/1"), &json!(true)), "{page}");
+    assert_eq!(world.api(&maker, "POST", &format!("{base}/invoices/{first}/pay-link"), Some(json!({}))).await.0, StatusCode::FORBIDDEN);
+    let asked = world.fake.lock().unwrap().links[0].clone();
+    let number = page["number"].as_str().unwrap();
+    assert_eq!(asked["payment_intent_data[description]"], format!("Invoice {number} from Acme Inc"));
+    assert_eq!((asked["line_items[0][price_data][unit_amount]"].as_str(), asked["restrictions[completed_sessions][limit]"].as_str()), ("50000", "1"));
+    assert!(asked.values().all(|v| !v.contains("Globex")), "the customer's name is not sent");
+
+    // The payment arrives with the next sync, and pays the invoice.
+    world.fake.lock().unwrap().transactions = vec![transaction("txn_1", "charge", 50_000, 1_480, 1_767_636_120, &format!("Invoice {number} from Acme Inc"))];
+    assert_eq!(post(format!("/bank-accounts/{account}/connection/connect"), json!({ "credentials": { "api_key": KEY } })).await.0, StatusCode::OK);
+    let (status, synced) = post(format!("/bank-accounts/{account}/connection/sync"), json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{synced}");
+    let (_, paid) = world.api(&ui, "GET", &format!("{base}/invoices/{first}"), None).await;
+    assert_eq!((&paid["owed_cents"], &paid["pay_link"]), (&json!(0), &Value::Null), "{paid}");
+
+    // Stripe's refusal does not stop the invoice, and says why.
+    let small = draft(100).await;
+    let (_, issued) = post(format!("/invoices/{small}/issue"), json!({ "pay_link": true })).await;
+    assert!(issued["number"].is_string() && issued["pay_link_problem"].as_str().unwrap().contains("too small"), "{issued}");
+
+    // A void invoice's link is closed, and so are the others when links are turned off.
+    let (void, last) = (draft(20_000).await, draft(30_000).await);
+    for id in [&void, &last] {
+        assert!(post(format!("/invoices/{id}/issue"), json!({ "pay_link": true })).await.1["pay_link"]["url"].is_string());
+    }
+    assert_eq!(post(format!("/invoices/{void}/void"), json!({ "reason": "Sent twice" })).await.0, StatusCode::OK);
+    for _ in 0..100 {
+        if world.fake.lock().unwrap().closed.len() == 2 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(world.fake.lock().unwrap().closed, ["plink_1", "plink_2"]);
+    let kept = world.secrets.len();
+    assert_eq!(post("/pay-links/off".into(), json!({})).await.1, json!({ "left_open": [] }));
+    assert_eq!(world.fake.lock().unwrap().closed.last().unwrap(), "plink_3");
+    assert_eq!(world.secrets.len(), kept - 1);
 }

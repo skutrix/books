@@ -8,7 +8,7 @@ use skutrix_books_core::invoices::{combine, deposit, divide, sum, Aging, Deposit
 use skutrix_books_core::ledger::{EntryDraft, LineDraft};
 use skutrix_books_core::money::format_cents;
 use skutrix_books_core::policy::{ensure, Action};
-use skutrix_books_core::{Actor, ProposalKind, Role};
+use skutrix_books_core::{Actor, Feed, ProposalKind, Role};
 use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 use sqlx::{FromRow, SqliteConnection};
@@ -349,6 +349,8 @@ struct Awaited {
     invoice: InvoiceRow,
     number: Vec<String>,
     names: Vec<Vec<String>>,
+    /// The payment services' accounts it had a payment link for.
+    linked: Vec<i64>,
 }
 
 async fn awaited(conn: &mut SqliteConnection, company_id: i64) -> StoreResult<Vec<Awaited>> {
@@ -359,12 +361,14 @@ async fn awaited(conn: &mut SqliteConnection, company_id: i64) -> StoreResult<Ve
     }
     let names: Vec<(i64, String)> = sqlx::query_as("SELECT id, name FROM customers WHERE company_id = ?1 UNION ALL SELECT customer_id, name FROM customer_names WHERE company_id = ?1")
         .bind(company_id)
-        .fetch_all(conn)
+        .fetch_all(&mut *conn)
         .await?;
+    let links: Vec<(i64, i64)> = sqlx::query_as("SELECT DISTINCT l.invoice_id, l.bank_account_id FROM pay_links l JOIN invoices i ON i.id = l.invoice_id WHERE i.company_id = ?1").bind(company_id).fetch_all(conn).await?;
     Ok(rows
         .into_iter()
         .map(|invoice| Awaited {
             number: words_of(invoice.called()),
+            linked: links.iter().filter(|l| l.0 == invoice.id).map(|l| l.1).collect(),
             // One or two letters turn up by chance.
             names: names.iter().filter(|n| n.0 == invoice.customer_id).map(|n| key_of(&n.1)).filter(|k| k.iter().map(String::len).sum::<usize>() > 2).collect(),
             invoice,
@@ -372,19 +376,35 @@ async fn awaited(conn: &mut SqliteConnection, company_id: i64) -> StoreResult<Ve
         .collect())
 }
 
+fn holds(words: &[String], looked_for: &[String]) -> bool {
+    !looked_for.is_empty() && words.windows(looked_for.len()).any(|w| w == looked_for)
+}
+
+fn names_number(words: &[String], number: &[String]) -> bool {
+    let joined = number.concat();
+    // Digits alone could be anything a bank prints.
+    joined.contains(char::is_alphabetic) && (holds(words, number) || words.contains(&joined))
+}
+
 impl Awaited {
     /// What the bank's words say about this invoice.
     fn seen_in(&self, words: &[String]) -> OpenInvoice {
-        let holds = |looked_for: &[String]| !looked_for.is_empty() && words.windows(looked_for.len()).any(|w| w == looked_for);
-        let joined = self.number.concat();
-        // Digits alone could be anything a bank prints.
-        let telling = joined.contains(char::is_alphabetic);
         OpenInvoice {
             id: self.invoice.id,
             owed_cents: self.invoice.owed_cents(),
-            by_number: telling && (holds(&self.number) || words.contains(&joined)),
-            by_name: self.names.iter().any(|n| holds(n)),
+            by_number: names_number(words, &self.number),
+            by_name: self.names.iter().any(|n| holds(words, n)),
         }
+    }
+
+    /// What a line says about this invoice, wherever the money arrived. A payment service sells other things too, some
+    /// of them to the same customers, so there only the number counts, and only of an invoice that had a link to pay.
+    fn paid_by(&self, line: &Incoming) -> Option<OpenInvoice> {
+        if line.feed == Feed::Bank.as_str() {
+            // An invoice cannot be paid before it was issued.
+            return (self.invoice.issue_date <= line.posted_date).then(|| self.seen_in(&line.words()));
+        }
+        self.linked.contains(&line.bank_account_id).then(|| OpenInvoice { by_name: false, ..self.seen_in(&line.words()) })
     }
 }
 
@@ -405,6 +425,8 @@ struct Incoming {
     description: String,
     details: Option<String>,
     bank_account: String,
+    bank_account_id: i64,
+    feed: String,
 }
 
 impl Incoming {
@@ -413,28 +435,27 @@ impl Incoming {
     }
 }
 
-/// Money that came into the company's banks and is not in the books yet.
+/// Money that came into the company's banks, or was paid through a payment service that has made links for
+/// invoices, and is not in the books yet.
 async fn incoming(conn: &mut SqliteConnection, company_id: i64) -> StoreResult<Vec<Incoming>> {
     Ok(sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT t.id, t.posted_date, t.amount_cents, t.description, d.details, b.name AS bank_account
+        "SELECT t.id, t.posted_date, t.amount_cents, t.description, d.details, b.name AS bank_account, b.id AS bank_account_id, b.feed
          FROM bank_transactions t JOIN bank_accounts b ON b.id = t.bank_account_id LEFT JOIN bank_line_details d ON d.bank_transaction_id = t.id
-         WHERE t.company_id = ?1 AND b.feed = 'bank' AND t.amount_cents > 0 AND {OPEN} ORDER BY t.posted_date, t.id"
+         WHERE t.company_id = ?1 AND (b.feed = 'bank' OR t.kind = 'sale' AND b.id IN (SELECT bank_account_id FROM pay_links)) AND t.amount_cents > 0 AND {OPEN} ORDER BY t.posted_date, t.id"
     )))
     .bind(company_id)
     .fetch_all(conn)
     .await?)
 }
 
-/// What the rules make of each deposit that names a customer with an open invoice. An invoice cannot be paid before
-/// it was issued, so one dated later than the deposit does not count.
+/// What the rules make of each deposit that names a customer with an open invoice.
 async fn judged(conn: &mut SqliteConnection, company_id: i64) -> StoreResult<Vec<(i64, Deposit)>> {
     let open = awaited(conn, company_id).await?;
     if open.is_empty() {
         return Ok(Vec::new());
     }
     let judge = |line: Incoming| {
-        let words = line.words();
-        let seen: Vec<OpenInvoice> = open.iter().filter(|a| a.invoice.issue_date <= line.posted_date).map(|a| a.seen_in(&words)).collect();
+        let seen: Vec<OpenInvoice> = open.iter().filter_map(|a| a.paid_by(&line)).collect();
         (line.id, deposit(line.amount_cents, &seen))
     };
     Ok(incoming(conn, company_id).await?.into_iter().map(judge).filter(|(_, found)| *found != Deposit::Unrelated).collect())
@@ -443,7 +464,31 @@ async fn judged(conn: &mut SqliteConnection, company_id: i64) -> StoreResult<Vec
 /// Deposits that seem to be for an invoice, but not plainly for which. The categorization rules leave them alone:
 /// booked as new income, the money would count twice or the invoice would stay open.
 pub(crate) async fn unclear_deposits(conn: &mut SqliteConnection, company_id: i64) -> StoreResult<Vec<i64>> {
-    Ok(judged(conn, company_id).await?.into_iter().map(|(id, _)| id).collect())
+    let mut unclear: Vec<i64> = judged(conn, company_id).await?.into_iter().map(|(id, _)| id).collect();
+    unclear.extend(linked_lines(conn, company_id).await?);
+    Ok(unclear)
+}
+
+/// A payment service's lines for invoices that had a link: payments, and what was paid back or disputed. They are never
+/// booked as the service's ordinary sales and refunds, because the invoice counts that income already.
+pub(crate) async fn linked_lines(conn: &mut SqliteConnection, company_id: i64) -> StoreResult<Vec<i64>> {
+    let links: Vec<(i64, String)> =
+        sqlx::query_as("SELECT DISTINCT l.bank_account_id, i.number FROM pay_links l JOIN invoices i ON i.id = l.invoice_id WHERE i.company_id = ?1").bind(company_id).fetch_all(&mut *conn).await?;
+    if links.is_empty() {
+        return Ok(Vec::new());
+    }
+    let links: Vec<(i64, Vec<String>)> = links.into_iter().map(|(account, number)| (account, words_of(&number))).collect();
+    let lines: Vec<(i64, i64, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT t.id, t.bank_account_id, t.description FROM bank_transactions t WHERE t.company_id = ?1 AND t.kind IN ('sale','refund','adjustment') AND {OPEN}"
+    )))
+    .bind(company_id)
+    .fetch_all(conn)
+    .await?;
+    let named = |account: i64, text: &str| {
+        let words = words_of(text);
+        links.iter().any(|(of, number)| *of == account && names_number(&words, number))
+    };
+    Ok(lines.into_iter().filter(|(_, account, text)| named(*account, text)).map(|(id, ..)| id).collect())
 }
 
 /// Books the deposits that pay one invoice beyond doubt. Returns how many. One whose payment somebody turned down
@@ -485,10 +530,12 @@ pub(crate) async fn deposits_for(conn: &mut SqliteConnection, company_id: i64, i
         .await?
         .into_iter()
         .filter_map(|line| {
-            let why = why(&open.seen_in(&line.words()), line.amount_cents);
+            let from_bank = line.feed == Feed::Bank.as_str();
+            let seen = if from_bank { open.seen_in(&line.words()) } else { open.paid_by(&line)? };
+            let why = why(&seen, line.amount_cents);
             let fits = match why {
                 "other" => false,
-                "amount" => line.posted_date >= invoice.issue_date,
+                "amount" => from_bank && line.posted_date >= invoice.issue_date,
                 _ => true,
             };
             fits.then_some(InvoiceDeposit { bank_transaction_id: line.id, bank_account: line.bank_account, posted_date: line.posted_date, amount_cents: line.amount_cents, description: line.description, why })

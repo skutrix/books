@@ -4,9 +4,10 @@ import { useState } from 'react'
 import { api, money, type Company, type CreditNote, type InvoicePageData } from '../api'
 import { day, plainAmount, toCents, today, when } from '../format'
 import { InvoiceStanding, PaymentPanel, Payments, useInvoiceSetup, useSavePdf } from '../invoicing'
+import { PayLinkSection, payService, usePaySetup } from '../paylinks'
 import { useRefresh } from '../refresh'
 import { go, goBack } from '../router'
-import { Button, ErrorNote, Facts, Field, IconButton, Input, Loading, Menu, Notice, PageTitle, Section, SidePanel, Table, Td, Two } from '../ui'
+import { Button, ErrorNote, Facts, Field, IconButton, Input, Loading, Menu, Notice, PageTitle, Section, SidePanel, Switch, Table, Td, Two } from '../ui'
 import { useNotify } from '../undo'
 import { FileView, useFile } from '../viewer'
 
@@ -31,6 +32,53 @@ function VoidPanel({ title, children, label, run, close }: { title: string; chil
         <ErrorNote error={save.error} />
         <Button variant="danger" type="submit" busy={save.isPending} disabled={!reason.trim()}>
           {label}
+        </Button>
+      </form>
+    </SidePanel>
+  )
+}
+
+/** The last look before an invoice gets its number and stays as it is. */
+function IssuePanel({ company, invoice, close }: { company: Company; invoice: InvoicePageData; close: () => void }) {
+  const refresh = useRefresh()
+  const notify = useNotify()
+  const setup = usePaySetup(company)
+  const [refused, setRefused] = useState(false)
+  const canLink = setup.data?.connection != null
+  const pay_link = canLink && !refused
+  const issue = useMutation({
+    mutationFn: () => api<InvoicePageData>(`/companies/${company.id}/invoices/${invoice.id}/issue`, { method: 'POST', body: { pay_link } }),
+    onSuccess: (issued) => {
+      notify(issued.pay_link_problem ? `Issued ${issued.number}, but without a payment link: ${issued.pay_link_problem}` : `Issued ${issued.number}. Save it as a PDF to send it.`)
+      close()
+    },
+    onSettled: refresh,
+  })
+  return (
+    <SidePanel title="Issue this invoice" subtitle={`${invoice.customer}, ${money(invoice.total_cents)}`} close={close}>
+      <form
+        className="space-y-4"
+        onSubmit={(e) => {
+          e.preventDefault()
+          issue.mutate()
+        }}
+      >
+        <p className="text-muted">It gets its number and does not change any more. A mistake is fixed by voiding it or with a credit note.</p>
+        {setup.data && (
+          <div className="flex items-start gap-3">
+            <div className="min-w-0 flex-1">
+              <Two main={`Let the customer pay with ${payService(setup.data)}`} sub={canLink ? 'Puts a payment link on the invoice.' : 'Turn it on in the invoice settings first.'} />
+            </div>
+            {canLink ? (
+              <Switch label={`Let the customer pay with ${payService(setup.data)}`} checked={pay_link} onChange={(on) => setRefused(!on)} />
+            ) : (
+              <Button onClick={() => go('/invoices/settings/pay')}>Set up</Button>
+            )}
+          </div>
+        )}
+        <ErrorNote error={issue.error ?? setup.error} />
+        <Button variant="primary" type="submit" icon={Send} busy={issue.isPending} disabled={setup.isPending}>
+          Issue
         </Button>
       </form>
     </SidePanel>
@@ -97,7 +145,7 @@ function CreditNotePanel({ company, invoice, close }: { company: Company; invoic
 /** The app itself acts for the owner. */
 const who = (label: string | null) => (label === 'local-ui' ? 'you' : label)
 
-type Panel = { what: 'payment' | 'credit' | 'void' } | { what: 'void-note'; note: CreditNote } | null
+type Panel = { what: 'issue' | 'payment' | 'credit' | 'void' } | { what: 'void-note'; note: CreditNote } | null
 
 export function InvoicePage({ company, id }: { company: Company; id: number }) {
   const refresh = useRefresh()
@@ -111,7 +159,6 @@ export function InvoicePage({ company, id }: { company: Company; id: number }) {
   // An issued invoice's PDF never changes. A draft's follows the draft and the settings.
   const pdf = useFile(i ? `${base}/pdf?as_of=${draft ? Math.max(page.dataUpdatedAt, setup.dataUpdatedAt) : 'issued'}` : null)
   const save = useSavePdf(company)
-  const issue = useMutation({ mutationFn: () => api<InvoicePageData>(`${base}/issue`, { method: 'POST' }), onSuccess: (issued) => notify(`Issued ${issued.number}. Save it as a PDF to send it.`), onSettled: refresh })
   const remove = useMutation({
     mutationFn: () => api(`${base}/delete`, { method: 'POST' }),
     onSuccess: async () => {
@@ -155,8 +202,7 @@ export function InvoicePage({ company, id }: { company: Company; id: number }) {
             <Button
               variant="primary"
               icon={Send}
-              busy={issue.isPending}
-              onClick={() => window.confirm(`Issue this invoice for ${money(i.total_cents)}? It gets its number and does not change any more. A mistake is fixed by voiding it or with a credit note.`) && issue.mutate()}
+              onClick={() => setPanel({ what: 'issue' })}
             >
               Issue
             </Button>
@@ -179,7 +225,7 @@ export function InvoicePage({ company, id }: { company: Company; id: number }) {
         />
       </PageTitle>
       <div className="mb-4 space-y-2 empty:hidden">
-        <ErrorNote error={issue.error ?? remove.error ?? save.error ?? pays.error} />
+        <ErrorNote error={remove.error ?? save.error ?? pays.error} />
         {draft && setup.data && !setup.data.saved && (
           <Notice action={<Button onClick={() => go('/invoices/settings')}>Set up</Button>}>Your address, logo and how to pay are not on your invoices yet.</Notice>
         )}
@@ -196,6 +242,7 @@ export function InvoicePage({ company, id }: { company: Company; id: number }) {
           </Notice>
         ))}
       </div>
+      {panel?.what === 'issue' && <IssuePanel company={company} invoice={i} close={close} />}
       {panel?.what === 'payment' && <PaymentPanel company={company} customer={i.customer_id} invoice={i} close={close} />}
       {panel?.what === 'credit' && <CreditNotePanel company={company} invoice={i} close={close} />}
       {panel?.what === 'void' && (
@@ -232,6 +279,7 @@ export function InvoicePage({ company, id }: { company: Company; id: number }) {
               {i.customer} has {money(i.customer_credit_cents)} of credit that can pay this.
             </Notice>
           )}
+          {open && i.owed_cents > 0 && <PayLinkSection company={company} invoice={i} />}
           {i.credit_notes.length > 0 && (
             <Section title="Credit notes">
               <Table cols={['', 'w-24', 'w-9', 'w-9']}>

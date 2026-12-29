@@ -14,6 +14,7 @@ pub mod live;
 pub mod mail;
 pub mod mailboxes;
 pub mod mcp;
+pub mod paylinks;
 pub mod port;
 pub mod secrets;
 pub mod updates;
@@ -145,7 +146,7 @@ pub fn router(store: Arc<Store>, live: live::Live, chat: assistants::AppChat, co
     );
 
     let protected = Router::new()
-        .nest("/api", api::router().merge(assistants::router()).merge(invoicing::router()).with_state(store.clone()).layer(axum::Extension(connections)).layer(axum::Extension(mailboxes)).layer(axum::Extension(vendors)).layer(axum::Extension(folder)).layer(axum::Extension(updates)).layer(axum::Extension(live)).layer(axum::Extension(chat)))
+        .nest("/api", api::router().merge(assistants::router()).merge(invoicing::router()).merge(paylinks::router()).with_state(store.clone()).layer(axum::Extension(connections)).layer(axum::Extension(mailboxes)).layer(axum::Extension(vendors)).layer(axum::Extension(folder)).layer(axum::Extension(updates)).layer(axum::Extension(live)).layer(axum::Extension(chat)))
         .nest_service("/mcp", mcp_service)
         .layer(middleware::from_fn_with_state(store, authenticate));
 
@@ -211,6 +212,7 @@ pub async fn start(config: Config) -> anyhow::Result<Running> {
             loop {
                 tick.tick().await;
                 connections.sync_due(&store).await;
+                connections.close_links_due(&store).await;
                 mailboxes.check_due(&store).await;
                 vendors.check_due(&store).await;
                 backup.run_due(&store).await;

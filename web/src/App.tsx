@@ -232,7 +232,7 @@ function Page({ company, path }: { company: Company; path: string }) {
       if (id) return b === 'edit' ? <InvoiceEditor key={path} company={company} id={id} /> : <InvoicePage key={id} company={company} id={id} />
       if (a === 'new') return <InvoiceEditor key={path} company={company} copy={b === 'copy' ? Number(c) : undefined} customer={b === 'customer' ? Number(c) : undefined} />
       if (a === 'customers' && Number(b)) return <CustomerPage key={b} company={company} id={Number(b)} />
-      return a === 'settings' ? <InvoiceSettingsPage company={company} /> : <Invoices company={company} view={a} />
+      return a === 'settings' ? <InvoiceSettingsPage company={company} part={b} /> : <Invoices company={company} view={a} />
     case 'vendors':
       return id ? <VendorPage key={id} company={company} id={id} /> : <Vendors company={company} />
     case 'documents':

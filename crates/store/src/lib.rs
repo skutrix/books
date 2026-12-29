@@ -21,6 +21,7 @@ mod invoices;
 mod mailbox;
 mod missing;
 mod ownerpaid;
+mod paylinks;
 mod payments;
 mod platforms;
 mod position;
@@ -55,6 +56,7 @@ pub use entrypage::{EntryBankLine, EntryPage, EntryProposal, EntryVendor, PayeeC
 pub use export::{Attachment, BankRow, BooksExport, Decision, ExportDocument, ExportEntry, ExportSummary, KeptFile, LineExtra, RuleRow, StatementRow};
 pub use fetch::{Collected, FetchTarget};
 pub use ownerpaid::{OwnerPaidExpense, OwnerPaidSettings};
+pub use paylinks::{MadePayLink, OpenPayLink, PayConnection, PayLink, PayOrder};
 pub use payments::{AppliedTo, CreditUse, InvoiceDeposit, InvoiceForDeposit, InvoicePayment, Owed, OwedBy, PaidInvoice, PaymentChange, PaymentDraft, ReceivableCheck, RefundDraft};
 pub use platforms::{AccountChoice, AlreadyBooked, OfferedAccount, OfferedOption, Payout, PlatformOffer, PlatformSetup, PlatformStatus, Platforms};
 pub use providers::{Billing, ProviderPatch, ProviderSetting};

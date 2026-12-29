@@ -898,7 +898,18 @@ export type InvoicePageData = Invoice & {
   payments: InvoicePayment[]
   credit_notes: CreditNote[]
   customer_credit_cents: number
+  /** The link it can be paid with, while it is owed. */
+  pay_link: { url: string; amount_cents: number; on_pdf: boolean; created_at: string } | null
+  /** Why no link could be made, right after issuing with one. */
+  pay_link_problem?: string
   deposits: { bank_transaction_id: number; bank_account: string; posted_date: string; amount_cents: number; description: string; why: InvoiceHint }[]
+}
+
+/** Whether customers can pay invoices through a payment service. `accounts` are those that such payments can arrive in. */
+export type PaySetup = {
+  connection: { bank_account_id: number; bank_account: string; credential_hint: string; connected_at: string } | null
+  accounts: { bank_account_id: number; name: string; api: ApiDescription }[]
+  services: string[]
 }
 
 export type CustomerPageData = { customer: Customer; invoices: Invoice[]; payments: InvoicePayment[] }

@@ -13,6 +13,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::api::{ask, file_answer, invalid, ok, owner_only, refused, shell_of, ApiError, ApiResult, App};
+use crate::connectors::Connections;
 use crate::folder::Folder;
 use crate::invoicepdf;
 
@@ -36,6 +37,7 @@ pub fn router() -> Router<App> {
         .route("/companies/{company}/invoices/{id}", get(invoice).post(update_invoice))
         .route("/companies/{company}/invoices/{id}/delete", post(delete_draft))
         .route("/companies/{company}/invoices/{id}/issue", post(issue))
+        .route("/companies/{company}/invoices/{id}/pay-link", post(make_pay_link))
         .route("/companies/{company}/invoices/{id}/void", post(void))
         .route("/companies/{company}/invoices/{id}/credit-notes", post(add_credit_note))
         .route("/companies/{company}/invoices/{id}/pdf", get(invoice_pdf))
@@ -72,8 +74,9 @@ async fn update_customer(State(store): State<App>, Extension(actor): Extension<A
     ok(store.update_customer(&actor, company, id, &draft).await?)
 }
 
-async fn use_credit(State(store): State<App>, Extension(actor): Extension<Actor>, Path((company, id)): Path<(i64, i64)>, Json(body): Json<CreditUse>) -> ApiResult<Value> {
+async fn use_credit(State(store): State<App>, Extension(actor): Extension<Actor>, Extension(connections): Extension<Connections>, Path((company, id)): Path<(i64, i64)>, Json(body): Json<CreditUse>) -> ApiResult<Value> {
     store.use_customer_credit(&actor, company, id, &body).await?;
+    connections.close_links_soon(&store, company);
     ok(store.customer(company, id).await?)
 }
 
@@ -135,6 +138,7 @@ async fn sample(State(store): State<App>, Path(company): Path<i64>, Json(setting
         taxes: Vec::new(),
         total_cents: 125_000,
         note: String::new(),
+        pay_url: None,
         letterhead: settings.into(),
     };
     Ok(file_answer("Sample.pdf", "application/pdf".into(), "no-store", invoicepdf::render(&paper)?))
@@ -192,13 +196,34 @@ async fn delete_draft(State(store): State<App>, Extension(actor): Extension<Acto
     Ok(Json(json!({ "ok": true })))
 }
 
-async fn issue(State(store): State<App>, Extension(actor): Extension<Actor>, Path((company, id)): Path<(i64, i64)>) -> ApiResult<Value> {
+#[derive(Default, Deserialize)]
+struct IssueBody {
+    /// Also make a link the customer can pay with.
+    #[serde(default)]
+    pay_link: bool,
+}
+
+async fn issue(State(store): State<App>, Extension(actor): Extension<Actor>, Extension(connections): Extension<Connections>, Path((company, id)): Path<(i64, i64)>, body: Option<Json<IssueBody>>) -> ApiResult<Value> {
     owner_only(&actor)?;
     // An issued invoice cannot be changed, so whatever cannot be printed has to come up before.
     invoicepdf::render(&store.paper(company, PaperOf::Invoice(id)).await?)?;
     let issued = store.issue_invoice(&actor, company, id, today()).await?;
+    // The invoice stands whether or not its link can be made. Without the link its PDF is not kept yet, so that a link
+    // made on a second try is still on it.
+    if body.is_some_and(|b| b.pay_link) && issued.invoice.owed_cents > 0 {
+        if let Err(error) = connections.make_pay_link(&store, &actor, company, id).await {
+            let mut answer = json!(issued);
+            answer["pay_link_problem"] = json!(error.to_string());
+            return Ok(Json(answer));
+        }
+    }
     keep(&store, &actor, company, PaperOf::Invoice(id)).await;
-    ok(issued)
+    ok(store.invoice(company, id, today()).await?)
+}
+
+async fn make_pay_link(State(store): State<App>, Extension(actor): Extension<Actor>, Extension(connections): Extension<Connections>, Path((company, id)): Path<(i64, i64)>) -> ApiResult<Value> {
+    connections.make_pay_link(&store, &actor, company, id).await?;
+    ok(store.invoice(company, id, today()).await?)
 }
 
 #[derive(Deserialize)]
@@ -207,21 +232,26 @@ struct ReasonBody {
     reason: String,
 }
 
-async fn void(State(store): State<App>, Extension(actor): Extension<Actor>, Path((company, id)): Path<(i64, i64)>, Json(body): Json<ReasonBody>) -> ApiResult<Value> {
-    ok(store.void_invoice(&actor, company, id, &body.reason, today()).await?)
+async fn void(State(store): State<App>, Extension(actor): Extension<Actor>, Extension(connections): Extension<Connections>, Path((company, id)): Path<(i64, i64)>, Json(body): Json<ReasonBody>) -> ApiResult<Value> {
+    let page = store.void_invoice(&actor, company, id, &body.reason, today()).await?;
+    connections.close_links_soon(&store, company);
+    ok(page)
 }
 
-async fn add_credit_note(State(store): State<App>, Extension(actor): Extension<Actor>, Path((company, id)): Path<(i64, i64)>, Json(draft): Json<CreditNoteDraft>) -> ApiResult<Value> {
+async fn add_credit_note(State(store): State<App>, Extension(actor): Extension<Actor>, Extension(connections): Extension<Connections>, Path((company, id)): Path<(i64, i64)>, Json(draft): Json<CreditNoteDraft>) -> ApiResult<Value> {
     invoicepdf::check_text("the reason", &draft.reason)?;
     let page = store.issue_credit_note(&actor, company, id, &draft, today()).await?;
+    connections.close_links_soon(&store, company);
     if let Some(note) = page.credit_notes.iter().max_by_key(|n| n.id) {
         keep(&store, &actor, company, PaperOf::CreditNote(note.id)).await;
     }
     ok(page)
 }
 
-async fn void_credit_note(State(store): State<App>, Extension(actor): Extension<Actor>, Path((company, id)): Path<(i64, i64)>, Json(body): Json<ReasonBody>) -> ApiResult<Value> {
-    ok(store.void_credit_note(&actor, company, id, &body.reason, today()).await?)
+async fn void_credit_note(State(store): State<App>, Extension(actor): Extension<Actor>, Extension(connections): Extension<Connections>, Path((company, id)): Path<(i64, i64)>, Json(body): Json<ReasonBody>) -> ApiResult<Value> {
+    let page = store.void_credit_note(&actor, company, id, &body.reason, today()).await?;
+    connections.close_links_soon(&store, company);
+    ok(page)
 }
 
 /// Keeps the PDF of what was issued a moment ago. If that fails, the invoice stands and the PDF is kept when it is first opened.
@@ -279,13 +309,15 @@ async fn save_credit_note_pdf(State(store): State<App>, Extension(actor): Extens
     save_pdf(store, actor, folder, company, PaperOf::CreditNote(id)).await
 }
 
-async fn record_payment(State(store): State<App>, Extension(actor): Extension<Actor>, Path(company): Path<i64>, Json(draft): Json<PaymentDraft>) -> ApiResult<Value> {
+async fn record_payment(State(store): State<App>, Extension(actor): Extension<Actor>, Extension(connections): Extension<Connections>, Path(company): Path<i64>, Json(draft): Json<PaymentDraft>) -> ApiResult<Value> {
     store.record_invoice_payment(&actor, company, &draft).await?;
+    connections.close_links_soon(&store, company);
     Ok(Json(json!({ "ok": true })))
 }
 
-async fn change_payment(State(store): State<App>, Extension(actor): Extension<Actor>, Path((company, id)): Path<(i64, i64)>, Json(change): Json<PaymentChange>) -> ApiResult<Value> {
+async fn change_payment(State(store): State<App>, Extension(actor): Extension<Actor>, Extension(connections): Extension<Connections>, Path((company, id)): Path<(i64, i64)>, Json(change): Json<PaymentChange>) -> ApiResult<Value> {
     store.change_invoice_payment(&actor, company, id, &change).await?;
+    connections.close_links_soon(&store, company);
     Ok(Json(json!({ "ok": true })))
 }
 

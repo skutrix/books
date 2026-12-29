@@ -180,7 +180,8 @@ The Invoices page holds customers, products with prices, sales tax rates, and th
 - **Credit notes** take something off, line by line, with the tax that belongs to it. What was already paid for it becomes the customer's credit.
 - **Correcting a payment** moves it to other invoices or to another account. One that is not from the bank can be taken off. The entries an invoice rests on cannot be reversed in the journal, because the two would no longer agree.
 - **Owed to you** lists what each customer owes by how late it is and, on the accrual basis, says when the ledger's account differs from the unpaid invoices.
-- An invoice is not sent by the app, and has no payment link. The company's own invoice PDFs are turned away as documents, so they are not taken for bills.
+- **Pay with Stripe** is off until the owner turns it on in the invoice settings, with a second restricted key that can only write Payment Links. The owner then chooses for each invoice whether to add a link. Stripe gets the invoice's number, the company's name and the amount, never the customer. A link takes one payment of what is owed, and is closed when the invoice is paid another way, credited or voided. The payment comes in with the Stripe account's other lines (`crates/server/src/paylinks.rs`) and pays the invoice when it holds the number and the exact amount, so it is not counted as a sale as well. A line that names such an invoice and does not fit, a refund among them, waits for the owner.
+- An invoice is not sent by the app. The company's own invoice PDFs are turned away as documents, so they are not taken for bills.
 
 ## Agent jobs
 
