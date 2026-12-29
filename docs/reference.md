@@ -166,6 +166,21 @@ The Vendors page lists who the company buys from. An entry belongs to a vendor t
 
 A vendor with a supported service can be connected so its invoices arrive on their own, daily or on request, by the same route as any document. Microsoft is the first (`crates/server/src/vendorfeeds/microsoft.rs`): an app registration with read access to billing. To add one, implement `DocumentConnector` and list it in `vendorfeeds::standard`.
 
+## Invoices
+
+The Invoices page holds customers, products with prices, sales tax rates, and the invoices the company sends. The rules are in `crates/core/src/invoices.rs`.
+
+- **Draft, then issued.** The owner or an assistant writes a draft, which changes nothing in the books. Only the owner issues it. It then gets the next number, without gaps, and never changes: a mistake is fixed by voiding it or with a credit note, and both keep their numbers.
+- **The PDF** is drawn by the app (`crates/server/src/invoicepdf.rs`) with the logo, address, color, payment instructions and small print of the invoice settings, and saved with "Save as PDF". It is kept when the invoice is issued, so every later copy is the same file. The font covers Latin, Greek and Cyrillic; an invoice with other letters is not issued, and the message names the character.
+- **When it counts as income** follows the company's tax basis at the time it is issued. On the cash basis nothing is booked until it is paid; then the payment is divided over the lines' income accounts and sales tax. On the accrual basis it is booked on its date against "Accounts Receivable", and a payment settles that. Sales tax is a liability either way, never income.
+- **Sales tax** is added up for each rate over the whole invoice and rounded once. The owner enters the rates. The app does not know which rate applies where.
+- **Payments.** A deposit whose bank text holds an invoice's number, or its customer's name, pays that invoice by itself when the amount is exactly what is owed and no other invoice fits. A deposit that names a customer or an invoice but does not fit is left for someone to look at, and no rule books it. The same amount alone is never enough: the invoice shows such a deposit, the bank line has "Pays an invoice", and an assistant can propose it. Checks and cash are entered on the invoice, and the bank's line is linked when it comes.
+- **Too much paid** becomes the customer's credit, a liability. It can pay another invoice or go back to the customer.
+- **Credit notes** take something off, line by line, with the tax that belongs to it. What was already paid for it becomes the customer's credit.
+- **Correcting a payment** moves it to other invoices or to another account. One that is not from the bank can be taken off. The entries an invoice rests on cannot be reversed in the journal, because the two would no longer agree.
+- **Owed to you** lists what each customer owes by how late it is and, on the accrual basis, says when the ledger's account differs from the unpaid invoices.
+- An invoice is not sent by the app, and has no payment link. The company's own invoice PDFs are turned away as documents, so they are not taken for bills.
+
 ## Agent jobs
 
 The app runs two jobs itself, so the maker and the reviewer never share a session:

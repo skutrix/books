@@ -8,7 +8,7 @@ use skutrix_books_core::ledger::{EntryDraft, LineDraft};
 use skutrix_books_core::{Actor, CoreError};
 use chrono::NaiveDate;
 use serde::Serialize;
-use sqlx::FromRow;
+use sqlx::{FromRow, SqliteConnection};
 
 use crate::journal::post_entry_linked;
 use crate::{not_found, now, JournalEntry, Store, StoreError, StoreResult};
@@ -176,7 +176,7 @@ impl Store {
         } else if entry.reversed_by_entry_id.is_some() {
             Some("This entry has been reversed and no longer counts.".to_string())
         } else {
-            None
+            crate::invoices::held_by_invoice(&mut *self.pool.acquire().await?, id).await?
         };
         let words = std::iter::once(entry.memo.as_str()).chain(bank_lines.iter().flat_map(|l| [l.description.as_str(), l.details.as_deref().unwrap_or("")])).collect::<Vec<_>>().join(" ");
         let vendor = self.vendor_named(company_id, &payee, &words).await?.map(|(id, name)| EntryVendor { id, name });
@@ -225,81 +225,97 @@ impl Store {
         if same_lines && original.memo == draft.memo && original.entry_date == draft.entry_date.format("%Y-%m-%d").to_string() {
             return invalid("nothing was changed");
         }
-        let original_date =
-            NaiveDate::parse_from_str(&original.entry_date, "%Y-%m-%d").map_err(|e| CoreError::Invalid(format!("stored date: {e}")))?;
-        let reversal = EntryDraft {
-            entry_date: original_date,
-            memo: format!("Reversal of entry #{} ({}), corrected: {}", original.seq, original.entry_date, reason.trim()),
-            lines: original.lines.iter().map(|l| LineDraft { account_id: l.account_id, amount_cents: -l.amount_cents, memo: l.memo.clone() }).collect(),
-        };
-
         let replacement = {
             let _guard = self.write.lock().await;
             let mut tx = self.begin_write().await?;
-            crate::proposals::ensure_reversible(&mut tx, company_id, id, &reversal).await?;
-
-            // The money a bank line shows is a fact: the correction may not change what the entry says about it.
-            let bank_accounts: Vec<(i64, String)> = sqlx::query_as(
-                "SELECT DISTINCT b.ledger_account_id, b.name FROM bank_transactions t JOIN bank_accounts b ON b.id = t.bank_account_id
-                 WHERE t.id = ?1 OR t.id IN (SELECT m.bank_transaction_id FROM bank_matches m WHERE m.entry_id = ?2)",
-            )
-            .bind(original.bank_transaction_id)
-            .bind(id)
-            .fetch_all(&mut *tx)
-            .await?;
-            for (ledger_account, name) in bank_accounts {
-                let before: i64 = original.lines.iter().filter(|l| l.account_id == ledger_account).map(|l| l.amount_cents).sum();
-                let after: i64 = draft.lines.iter().filter(|l| l.account_id == ledger_account).map(|l| l.amount_cents).sum();
-                if before != after {
-                    return invalid(format!(
-                        "this entry accounts for a line of {name}, so its amount on that account must stay as the line shows it; change the other lines instead"
-                    ));
-                }
-            }
-
-            post_entry_linked(&mut tx, company_id, &reversal, None, None, Some(id), None, actor.token_id).await.map_err(locked_hint)?;
-            let replacement =
-                post_entry_linked(&mut tx, company_id, draft, None, original.bank_transaction_id, None, Some(id), actor.token_id).await.map_err(locked_hint)?;
-
-            let matches: Vec<(i64, i64, i64, String)> =
-                sqlx::query_as("SELECT bank_transaction_id, bank_account_id, matched_by, note FROM bank_matches WHERE entry_id = ?1").bind(id).fetch_all(&mut *tx).await?;
-            sqlx::query("DELETE FROM bank_matches WHERE entry_id = ?1").bind(id).execute(&mut *tx).await?;
-            for (line, bank_account, matched_by, note) in matches {
-                sqlx::query("INSERT INTO bank_matches (bank_transaction_id, entry_id, bank_account_id, matched_by, matched_at, note) VALUES (?1, ?2, ?3, ?4, ?5, ?6)")
-                    .bind(line)
-                    .bind(replacement)
-                    .bind(bank_account)
-                    .bind(matched_by)
-                    .bind(now())
-                    .bind(note)
-                    .execute(&mut *tx)
-                    .await?;
-            }
-            sqlx::query(
-                "INSERT INTO document_links (document_id, entry_id, note, linked_by, linked_at)
-                 SELECT document_id, ?2, ?3, ?4, ?5 FROM document_links WHERE entry_id = ?1 AND removed_at IS NULL",
-            )
-            .bind(id)
-            .bind(replacement)
-            .bind(format!("carried over from entry #{}, which this entry corrects", original.seq))
-            .bind(actor.token_id)
-            .bind(now())
-            .execute(&mut *tx)
-            .await?;
-            sqlx::query(sqlx::AssertSqlSafe(format!(
-                "INSERT INTO entry_payees (entry_id, payee, set_by, set_at) SELECT ?2, {SET_PAYEE}, ?3, ?4 FROM journal_entries e WHERE e.id = ?1 AND {SET_PAYEE} IS NOT NULL"
-            )))
-            .bind(id)
-            .bind(replacement)
-            .bind(actor.token_id)
-            .bind(now())
-            .execute(&mut *tx)
-            .await?;
+            crate::invoices::ensure_not_of_invoice(&mut tx, id).await?;
+            reverse_for_correction(&mut tx, actor, &original, reason.trim()).await?;
+            let replacement = post_correction(&mut tx, actor, &original, draft).await?;
             tx.commit().await?;
             replacement
         };
         self.entry_page(company_id, replacement).await
     }
+}
+
+/// The first half of a correction: cancels the entry on its own day.
+pub(crate) async fn reverse_for_correction(tx: &mut SqliteConnection, actor: &Actor, original: &JournalEntry, reason: &str) -> StoreResult<()> {
+    let original_date = NaiveDate::parse_from_str(&original.entry_date, "%Y-%m-%d").map_err(|e| CoreError::Invalid(format!("stored date: {e}")))?;
+    let reversal = EntryDraft {
+        entry_date: original_date,
+        memo: format!("Reversal of entry #{} ({}), corrected: {reason}", original.seq, original.entry_date),
+        lines: original.lines.iter().map(|l| LineDraft { account_id: l.account_id, amount_cents: -l.amount_cents, memo: l.memo.clone() }).collect(),
+    };
+    if original.reverses_entry_id.is_some() {
+        return invalid("this entry is itself a reversal; to restore the original, post it again as a new entry");
+    }
+    if original.reversed_by_entry_id.is_some() {
+        return Err(StoreError::Conflict("this entry has already been reversed".into()));
+    }
+    post_entry_linked(tx, original.company_id, &reversal, None, None, Some(original.id), None, actor.token_id).await.map_err(locked_hint)?;
+    Ok(())
+}
+
+/// The second half: posts `draft` in the entry's place, with its bank lines, documents and payee.
+pub(crate) async fn post_correction(tx: &mut SqliteConnection, actor: &Actor, original: &JournalEntry, draft: &EntryDraft) -> StoreResult<i64> {
+    let (company_id, id) = (original.company_id, original.id);
+    // The money a bank line shows is a fact: the correction may not change what the entry says about it.
+    let bank_accounts: Vec<(i64, String)> = sqlx::query_as(
+        "SELECT DISTINCT b.ledger_account_id, b.name FROM bank_transactions t JOIN bank_accounts b ON b.id = t.bank_account_id
+         WHERE t.id = ?1 OR t.id IN (SELECT m.bank_transaction_id FROM bank_matches m WHERE m.entry_id = ?2)",
+    )
+    .bind(original.bank_transaction_id)
+    .bind(id)
+    .fetch_all(&mut *tx)
+    .await?;
+    for (ledger_account, name) in bank_accounts {
+        let before: i64 = original.lines.iter().filter(|l| l.account_id == ledger_account).map(|l| l.amount_cents).sum();
+        let after: i64 = draft.lines.iter().filter(|l| l.account_id == ledger_account).map(|l| l.amount_cents).sum();
+        if before != after {
+            return invalid(format!(
+                "this entry accounts for a line of {name}, so its amount on that account must stay as the line shows it; change the other lines instead"
+            ));
+        }
+    }
+
+    let replacement =
+        post_entry_linked(tx, company_id, draft, None, original.bank_transaction_id, None, Some(id), actor.token_id).await.map_err(locked_hint)?;
+
+    let matches: Vec<(i64, i64, i64, String)> =
+        sqlx::query_as("SELECT bank_transaction_id, bank_account_id, matched_by, note FROM bank_matches WHERE entry_id = ?1").bind(id).fetch_all(&mut *tx).await?;
+    sqlx::query("DELETE FROM bank_matches WHERE entry_id = ?1").bind(id).execute(&mut *tx).await?;
+    for (line, bank_account, matched_by, note) in matches {
+        sqlx::query("INSERT INTO bank_matches (bank_transaction_id, entry_id, bank_account_id, matched_by, matched_at, note) VALUES (?1, ?2, ?3, ?4, ?5, ?6)")
+            .bind(line)
+            .bind(replacement)
+            .bind(bank_account)
+            .bind(matched_by)
+            .bind(now())
+            .bind(note)
+            .execute(&mut *tx)
+            .await?;
+    }
+    sqlx::query(
+        "INSERT INTO document_links (document_id, entry_id, note, linked_by, linked_at)
+         SELECT document_id, ?2, ?3, ?4, ?5 FROM document_links WHERE entry_id = ?1 AND removed_at IS NULL",
+    )
+    .bind(id)
+    .bind(replacement)
+    .bind(format!("carried over from entry #{}, which this entry corrects", original.seq))
+    .bind(actor.token_id)
+    .bind(now())
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "INSERT INTO entry_payees (entry_id, payee, set_by, set_at) SELECT ?2, {SET_PAYEE}, ?3, ?4 FROM journal_entries e WHERE e.id = ?1 AND {SET_PAYEE} IS NOT NULL"
+    )))
+    .bind(id)
+    .bind(replacement)
+    .bind(actor.token_id)
+    .bind(now())
+    .execute(&mut *tx)
+    .await?;
+    Ok(replacement)
 }
 
 /// A correction dated in a closed period fails in the database; say what to do about it.

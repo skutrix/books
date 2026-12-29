@@ -543,3 +543,116 @@ async fn a_statement_from_any_bank_is_read_by_one_assistant_and_checked_by_anoth
     let (_, lines) = h.api(&ui, "GET", &format!("/companies/{c}/bank-transactions"), None).await;
     assert_eq!(lines.as_array().unwrap().iter().map(|l| l["amount_cents"].as_i64().unwrap()).collect::<Vec<_>>(), [-5_000, 25_000, -2_000], "{lines}");
 }
+
+#[tokio::test]
+async fn an_agent_drafts_an_invoice_the_owner_issues_it_and_a_deposit_pays_it() {
+    let h = Harness::new().await;
+    let ui = h.running.ui_token.clone();
+    let (_, company) = h.api(&ui, "POST", "/companies", Some(json!({ "name": "Acme Inc", "entity_type": "c_corp", "tax_basis": "cash" }))).await;
+    let base = format!("/companies/{}", company["id"]);
+    let (_, accounts) = h.api(&ui, "GET", &format!("{base}/accounts"), None).await;
+    let checking = accounts.as_array().unwrap().iter().find(|a| a["code"] == "1000").unwrap()["id"].clone();
+    let (_, bank) = h.api(&ui, "POST", &format!("{base}/bank-accounts"), Some(json!({ "name": "Checking", "ledger_account_id": checking }))).await;
+    let maker = h.token("maker", "maker").await;
+    let reviewer = h.token("reviewer", "reviewer").await;
+
+    // The owner sets the letterhead, a logo, a tax and a product.
+    use base64::Engine;
+    let logo = |bytes: &[u8]| json!({ "content_base64": base64::engine::general_purpose::STANDARD.encode(bytes) });
+    assert_eq!(h.api(&ui, "POST", &format!("{base}/invoice-logos"), Some(logo(b"\x89PNG broken"))).await.0, StatusCode::BAD_REQUEST);
+    let (_, setup) = h.api(&ui, "GET", &format!("{base}/invoice-setup"), None).await;
+    let mut settings = setup["settings"].clone();
+    settings["address"] = json!("1 Example Street\nSpringfield");
+    settings["payment_instructions"] = json!("Pay by transfer to the account on file.");
+    let (status, saved) = h.api(&ui, "POST", &format!("{base}/invoice-setup"), Some(settings.clone())).await;
+    assert_eq!((status, saved["saved"].as_bool()), (StatusCode::OK, Some(true)), "{saved}");
+    assert_eq!(h.api(&maker, "POST", &format!("{base}/invoice-setup"), Some(settings)).await.0, StatusCode::FORBIDDEN);
+    let (status, tax) = h.api(&ui, "POST", &format!("{base}/tax-rates"), Some(json!({ "name": "State", "rate_ppm": 50_000 }))).await;
+    assert_eq!(status, StatusCode::OK, "{tax}");
+    let (status, product) = h.api(&ui, "POST", &format!("{base}/products"), Some(json!({ "name": "Consulting", "description": "Consulting, one day", "unit_price_cents": 80_000, "tax_rate_id": tax["id"] }))).await;
+    assert_eq!(status, StatusCode::OK, "{product}");
+
+    // An assistant adds the customer and writes the draft from the product.
+    let (is_error, customer) = h.call(&maker, "add_customer", json!({ "name": "Globex LLC", "address": "2 Example Road" })).await;
+    assert!(!is_error, "{customer}");
+    let (_, listed) = h.call(&maker, "list_customers", json!({})).await;
+    assert_eq!((&listed["customers"][0]["name"], &listed["products"][0]["id"]), (&json!("Globex LLC"), &product["id"]));
+    let draft = json!({ "customer_id": customer["id"], "issue_date": "2026-01-02", "invoice_lines": [{ "product_id": product["id"], "quantity": 1500 }] });
+    let (is_error, first) = h.call(&maker, "draft_invoice", draft.clone()).await;
+    assert!(!is_error, "{first}");
+    assert_eq!((&first["state"], &first["total_cents"], &first["number"]), (&json!("draft"), &json!(126_000), &Value::Null), "{first}");
+    let (_, second) = h.call(&maker, "draft_invoice", draft).await;
+    let issue = |id: &Value| format!("{base}/invoices/{id}/issue");
+
+    // Issuing is the owner's. The reviewer cannot draft either.
+    assert_eq!(h.api(&maker, "POST", &issue(&first["id"]), None).await.0, StatusCode::FORBIDDEN);
+    assert!(!h.tools(&maker).await.iter().any(|t| t.contains("issue")) && !h.tools(&reviewer).await.contains(&"draft_invoice".to_string()));
+    for (invoice, number) in [(&first, "INV-1001"), (&second, "INV-1002")] {
+        let (status, issued) = h.api(&ui, "POST", &issue(&invoice["id"]), None).await;
+        assert_eq!((status, issued["number"].as_str()), (StatusCode::OK, Some(number)), "{issued}");
+    }
+
+    // Every copy of the PDF is the same file, whatever the owner changes later.
+    let pdf = || async {
+        let response = h.client.get(h.url(&format!("/api{base}/invoices/{}/pdf", first["id"]))).bearer_auth(&ui).send().await.unwrap();
+        assert_eq!((response.status(), response.headers()["content-type"].to_str().unwrap()), (StatusCode::OK, "application/pdf"));
+        assert_eq!(response.headers()["x-document-filename"], "INV-1001%20Globex%20LLC.pdf");
+        response.bytes().await.unwrap()
+    };
+    let before = pdf().await;
+    assert!(before.starts_with(b"%PDF"));
+    let mut settings = saved["settings"].clone();
+    settings["name"] = json!("Acme Renamed Inc");
+    assert_eq!(h.api(&ui, "POST", &format!("{base}/invoice-setup"), Some(settings)).await.0, StatusCode::OK);
+    assert_eq!(pdf().await, before);
+
+    // One deposit gives the invoice's number and is booked by itself. The other gives only the amount and is left to be looked at.
+    let csv = "Date,Description,Amount,Reference\n01/20/2026,WIRE IN INV-1001,1260.00,R1\n01/25/2026,INCOMING WIRE,1260.00,R2\n";
+    let (is_error, summary) = h.call(&maker, "import_bank_csv", json!({ "bank_account_id": bank["id"], "filename": "jan.csv", "csv_text": csv })).await;
+    assert!(!is_error, "{summary}");
+    let (_, listed) = h.call(&maker, "list_invoices", json!({})).await;
+    let state = |listed: &Value, number: &str| listed["invoices"].as_array().unwrap().iter().find(|i| i["number"] == number).unwrap()["state"].clone();
+    assert_eq!((state(&listed, "INV-1001"), state(&listed, "INV-1002")), (json!("paid"), json!("unpaid")), "{listed}");
+    assert_eq!(listed["owed"]["total_cents"], 126_000);
+    let (_, open) = h.call(&maker, "list_bank_transactions", json!({ "status": "uncategorized", "with_candidates": true })).await;
+    assert_eq!((open.as_array().unwrap().len(), &open[0]["invoice_candidates"][0]["why"]), (1, &json!("amount")), "{open}");
+
+    let paid = json!({ "bank_transaction_id": open[0]["id"], "invoices": [{ "invoice_id": second["id"], "amount_cents": 126_000 }], "rationale": "The owner said this wire is for INV-1002" });
+    let (is_error, proposal) = h.call(&maker, "propose_invoice_payment", paid).await;
+    assert!(!is_error, "{proposal}");
+    let (is_error, approved) = h.call(&reviewer, "approve_proposal", json!({ "proposal_id": proposal["id"], "note": "agrees" })).await;
+    assert!(!is_error && approved["status"] == "posted", "{approved}");
+    let (_, page) = h.call(&maker, "get_invoice", json!({ "invoice_id": second["id"] })).await;
+    assert_eq!((&page["state"], &page["payments"][0]["from_bank"]), (&json!("paid"), &json!(true)), "{page}");
+
+    // The owner gives part of it back with a credit note, which has a PDF of its own.
+    let note = json!({ "issue_date": "2026-01-30", "reason": "Half a day not used", "lines": [{ "invoice_line_id": page["lines"][0]["id"], "amount_cents": 40_000 }] });
+    let unprintable = json!({ "issue_date": "2026-01-30", "reason": "Refund \u{1F600}", "lines": note["lines"] });
+    let credit = format!("{base}/invoices/{}/credit-notes", second["id"]);
+    assert_eq!(h.api(&ui, "POST", &credit, Some(unprintable)).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(h.api(&maker, "POST", &credit, Some(note.clone())).await.0, StatusCode::FORBIDDEN);
+    let (status, credited) = h.api(&ui, "POST", &credit, Some(note)).await;
+    assert_eq!(status, StatusCode::OK, "{credited}");
+    let response = h.client.get(h.url(&format!("/api{base}/credit-notes/{}/pdf", credited["credit_notes"][0]["id"]))).bearer_auth(&ui).send().await.unwrap();
+    assert!(response.status().is_success() && response.bytes().await.unwrap().starts_with(b"%PDF"));
+    let (_, page) = h.api(&ui, "GET", &format!("{base}/customers/{}", customer["id"]), None).await;
+    assert_eq!((&page["customer"]["credit_cents"], page["invoices"].as_array().unwrap().len()), (&json!(42_000), 2), "{page}");
+}
+
+#[tokio::test]
+async fn an_invoice_that_cannot_be_printed_is_not_issued() {
+    let h = Harness::new().await;
+    let ui = h.running.ui_token.clone();
+    let (_, company) = h.api(&ui, "POST", "/companies", Some(json!({ "name": "Acme Inc", "entity_type": "c_corp", "tax_basis": "accrual" }))).await;
+    let base = format!("/companies/{}", company["id"]);
+    let (_, customer) = h.api(&ui, "POST", &format!("{base}/customers"), Some(json!({ "name": "Globex LLC" }))).await;
+    let (_, setup) = h.api(&ui, "GET", &format!("{base}/invoice-setup"), None).await;
+    h.api(&ui, "POST", &format!("{base}/invoice-setup"), Some(setup["settings"].clone())).await;
+    let draft = json!({ "customer_id": customer["id"], "issue_date": "2026-01-02", "lines": [{ "description": "Design \u{1F600}", "quantity": 1000, "unit_price_cents": 10_000 }] });
+    let (status, saved) = h.api(&ui, "POST", &format!("{base}/invoices"), Some(draft)).await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    let (status, refused) = h.api(&ui, "POST", &format!("{base}/invoices/{}/issue", saved["id"]), None).await;
+    assert!(status == StatusCode::BAD_REQUEST && refused["error"].as_str().unwrap().contains("cannot show the character"), "{refused}");
+    let (_, still) = h.api(&ui, "GET", &format!("{base}/invoices/{}", saved["id"]), None).await;
+    assert_eq!((&still["state"], &still["number"]), (&json!("draft"), &Value::Null));
+}

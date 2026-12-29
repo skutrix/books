@@ -362,7 +362,7 @@ fn name_of(actor: &Actor) -> String {
 }
 
 /// The pages an assistant can open.
-pub const PAGES: [&str; 11] = ["home", "review", "transactions", "platforms", "vendors", "documents", "missing_documents", "accounts", "journal", "reports", "assistants"];
+pub const PAGES: [&str; 12] = ["home", "review", "transactions", "platforms", "invoices", "vendors", "documents", "missing_documents", "accounts", "journal", "reports", "assistants"];
 
 /// The app's address for a page or one record on it.
 pub fn path_of(page: &str, id: Option<i64>, view: Option<&str>) -> StoreResult<String> {

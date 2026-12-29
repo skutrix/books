@@ -230,6 +230,11 @@ impl Store {
             return Ok(outcome);
         }
 
+        // A copy of an invoice this company sent, such as one that comes back by mail, is no document from a vendor.
+        if let Some(number) = self.own_invoice(company_id, &sha256).await? {
+            return self.turn_away(&offered, "own_invoice", format!("this is your own {number}, which is kept under Invoices"), None).await;
+        }
+
         // The owner deleted this very file. A mailbox that is read again does not bring it back; someone adding it by hand does.
         if options.quiet {
             let deleted: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM document_deletions WHERE company_id = ?1 AND sha256 = ?2").bind(company_id).bind(&sha256).fetch_one(&self.pool).await?;

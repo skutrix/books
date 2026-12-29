@@ -124,8 +124,13 @@ pub(crate) async fn apply_rules(conn: &mut SqliteConnection, company_id: i64) ->
     .fetch_all(&mut *conn)
     .await?;
 
+    let of_invoices = crate::payments::unclear_deposits(conn, company_id).await?;
+
     let mut posted = 0;
     for (txn_id, date, amount, description, ledger_account) in pending {
+        if of_invoices.contains(&txn_id) {
+            continue;
+        }
         let Some(index) = best_match(&description, rules.iter().map(|r| r.1.as_str())) else { continue };
         let (rule_id, pattern, account_id, rule_memo) = &rules[index];
         // Locked periods and self-referencing rules are left for a person or agent to handle.

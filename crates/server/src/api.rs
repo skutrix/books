@@ -22,7 +22,7 @@ use crate::updates::Updates;
 
 pub type App = Arc<Store>;
 
-pub struct ApiError(StoreError);
+pub struct ApiError(pub(crate) StoreError);
 
 impl From<StoreError> for ApiError {
     fn from(err: StoreError) -> Self {
@@ -58,7 +58,7 @@ impl IntoResponse for ApiError {
 
 pub(crate) type ApiResult<T> = Result<Json<T>, ApiError>;
 
-fn invalid(msg: impl Into<String>) -> ApiError {
+pub(crate) fn invalid(msg: impl Into<String>) -> ApiError {
     ApiError(StoreError::Core(CoreError::Invalid(msg.into())))
 }
 
@@ -839,23 +839,28 @@ async fn get_document(State(store): State<App>, Path((company, id)): Path<(i64, 
 }
 
 async fn document_file(State(store): State<App>, Path((company, id)): Path<(i64, i64)>) -> Result<Response, ApiError> {
-    use axum::http::header;
     let (document, bytes) = store.document_file(company, id).await?;
+    Ok(file_answer(&document.filename, document.media_type, "private, max-age=3600", bytes))
+}
+
+/// A kept file, for the UI to show or save.
+pub(crate) fn file_answer(filename: &str, media_type: String, cache: &str, bytes: Vec<u8>) -> Response {
+    use axum::http::header;
     // Shown by the browser only as what it was recognized to be, never as a page that could run scripts.
     // The name is percent-encoded, as a header holds plain characters only.
-    let name: String = document.filename.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
-    Ok((
+    let name: String = filename.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
+    (
         [
             (header::HeaderName::from_static("x-document-filename"), name),
             (header::ACCESS_CONTROL_EXPOSE_HEADERS, "X-Document-Filename".to_string()),
-            (header::CONTENT_TYPE, document.media_type),
+            (header::CONTENT_TYPE, media_type),
             (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
             (header::CONTENT_SECURITY_POLICY, "sandbox".to_string()),
-            (header::CACHE_CONTROL, "private, max-age=3600".to_string()),
+            (header::CACHE_CONTROL, cache.to_string()),
         ],
         bytes,
     )
-        .into_response())
+        .into_response()
 }
 
 #[derive(Deserialize)]
@@ -1205,12 +1210,12 @@ async fn vendor_auto_check(State(store): State<App>, Extension(actor): Extension
 // ---- The books folder, its backup, and exports. ----
 
 /// The folder and its files belong to the owner alone; an agent's token does not reach them.
-fn owner_only(actor: &Actor) -> Result<(), ApiError> {
+pub(crate) fn owner_only(actor: &Actor) -> Result<(), ApiError> {
     Ok(skutrix_books_core::policy::ensure(actor, skutrix_books_core::policy::Action::Administer)?)
 }
 
 /// Something about the folders on this computer that stands in the way, in words for the owner.
-fn refused(why: String) -> ApiError {
+pub(crate) fn refused(why: String) -> ApiError {
     ApiError(StoreError::Conflict(why))
 }
 
@@ -1274,12 +1279,12 @@ async fn port_set(State(store): State<App>, Extension(actor): Extension<Actor>, 
     Ok(Json(port_json(&folder)))
 }
 
-fn shell_of(folder: &Folder) -> Result<Arc<dyn crate::folder::Shell>, ApiError> {
+pub(crate) fn shell_of(folder: &Folder) -> Result<Arc<dyn crate::folder::Shell>, ApiError> {
     folder.shell.clone().ok_or_else(|| refused("this is available in the desktop app only".into()))
 }
 
 /// Runs something that waits for the person at the computer.
-async fn ask<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Result<T, ApiError> {
+pub(crate) async fn ask<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Result<T, ApiError> {
     tokio::task::spawn_blocking(f).await.map_err(|e| refused(format!("the window could not be shown: {e}")))
 }
 

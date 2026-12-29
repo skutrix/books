@@ -33,6 +33,7 @@ Meanwhile you may already pay for an assistant that can read an invoice, recogni
 - **Sorts your transactions.** Each bank line gets an account and a reason in plain words. A vendor that comes back is handled by a rule from then on.
 - **Collects invoices and receipts.** From your mailbox, a folder, or vendors' websites through your own browser.
 - **Matches them to payments.** By amount, date and name together. When it is not sure, it says so instead of guessing.
+- **Writes your invoices.** Customers, products, sales tax and your logo, saved as a PDF. When the money arrives, the deposit finds its invoice, and you see who is late.
 - **Reconciles.** Your books are compared with the bank's statement, and any difference is explained.
 - **Handles Stripe, Google Play and the App Store.** Sales, fees and payouts each land where they belong, so income is not understated by the fee.
 - **Answers questions.** "Why was hosting up in March?" "What do I still owe?" "What should I have ready for my accountant?" It answers from your actual books.
@@ -86,6 +87,7 @@ This is an early version. It works from bank import to financial reports, and it
 |---|---|
 | Double-entry ledger, period lock, reversals | Payroll |
 | Profit and loss, balance sheet, trial balance | Tax forms and filing |
+| Invoices to your customers as PDFs, sales tax, credit notes, who owes you | Sending invoices by email, payment links, bills to pay |
 | Bank CSV import, rules, reconciliation | Direct bank connections |
 | Stripe, Google Play, App Store | Splitting out sales tax you collect through Stripe |
 | Documents from email, folders and the browser | Reading scans and photos without an assistant |

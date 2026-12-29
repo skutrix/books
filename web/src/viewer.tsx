@@ -1,23 +1,24 @@
 import { Download, X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
-import { fetchDocument, setDocumentOpener } from './api'
+import { fetchFile, setDocumentOpener } from './api'
 import { ErrorNote, IconButton } from './ui'
 
 type Loaded = { url: string; mediaType: string; filename: string; text: string | null; bytes: ArrayBuffer }
 
 const IMAGES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp']
 
-/** Fetches a kept file and holds it for as long as it is shown. */
-export function useDocumentFile(asked: { companyId: number; id: number } | null) {
+/** Fetches a kept document's file and holds it for as long as it is shown. */
+export const useDocumentFile = (asked: { companyId: number; id: number } | null) => useFile(asked && `/companies/${asked.companyId}/documents/${asked.id}/file`)
+
+/** Fetches a file and holds it for as long as it is shown. `sent` is JSON the file is made from. */
+export function useFile(path: string | null, sent?: string) {
   const [loaded, setLoaded] = useState<Loaded | null>(null)
   const [error, setError] = useState<unknown>(null)
-  const companyId = asked?.companyId
-  const id = asked?.id
   useEffect(() => {
-    if (companyId === undefined || id === undefined) return
+    if (path === null) return
     let stopped = false
     let url = ''
-    fetchDocument(companyId, id)
+    fetchFile(path, sent)
       .then(async ({ blob, filename }) => {
         if (stopped) return
         url = URL.createObjectURL(blob)
@@ -32,7 +33,7 @@ export function useDocumentFile(asked: { companyId: number; id: number } | null)
       setLoaded(null)
       setError(null)
     }
-  }, [companyId, id])
+  }, [path, sent])
   return { loaded, error }
 }
 

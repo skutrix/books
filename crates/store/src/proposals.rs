@@ -65,7 +65,7 @@ async fn ensure_account(conn: &mut SqliteConnection, company_id: i64, account_id
 }
 
 /// Checks a payload against the current books before it is stored or applied.
-async fn validate_payload(
+pub(crate) async fn validate_payload(
     conn: &mut SqliteConnection,
     company_id: i64,
     kind: ProposalKind,
@@ -83,6 +83,7 @@ async fn validate_payload(
             if let Some(target) = reversal_target(payload) {
                 ensure_reversible(conn, company_id, target, &draft).await?;
             }
+            crate::payments::ensure_proposed(conn, company_id, payload, bank_transaction_id).await?;
             if let Some(document_id) = receipt_of(payload) {
                 ensure_receipt(conn, company_id, document_id, bank_transaction_id).await?;
             }
@@ -314,6 +315,7 @@ async fn change_category(conn: &mut SqliteConnection, p: &mut Loaded, account_id
     let slot = &mut p.payload["lines"][line]["account_id"];
     let Some(before) = slot.as_i64().filter(|before| *before != account_id) else { return Ok(None) };
     *slot = account_id.into();
+    crate::payments::forget_invoices(&mut p.payload);
     ensure_account(conn, p.company_id, account_id).await?;
     if category_line(conn, p.kind, &p.payload, p.bank_transaction_id).await?.is_none() {
         return bad("the category account cannot be the bank's own ledger account");
@@ -373,6 +375,7 @@ pub(crate) async fn ensure_reversible(conn: &mut SqliteConnection, company_id: i
     if reversed > 0 {
         return Err(StoreError::Conflict("this entry has already been reversed".into()));
     }
+    crate::invoices::ensure_not_of_invoice(conn, target).await?;
     let original: Vec<(i64, i64)> = sqlx::query_as("SELECT account_id, amount_cents FROM journal_lines WHERE entry_id = ?1 ORDER BY line_no")
         .bind(target)
         .fetch_all(&mut *conn)
@@ -620,8 +623,9 @@ impl Store {
                 ProposalKind::JournalEntry => {
                     let reverses = reversal_target(&p.payload);
                     let receipt = receipt_of(&p.payload);
-                    let draft: EntryDraft = serde_json::from_value(p.payload).map_err(|e| CoreError::Invalid(e.to_string()))?;
+                    let draft: EntryDraft = serde_json::from_value(p.payload.clone()).map_err(|e| CoreError::Invalid(e.to_string()))?;
                     let entry_id = post_entry_reversing(&mut tx, p.company_id, &draft, Some(id), p.bank_transaction_id, reverses, actor.token_id).await?;
+                    crate::payments::record_proposed(&mut tx, p.company_id, &p.payload, p.bank_transaction_id, entry_id, actor.token_id).await?;
                     mark_posted(&mut tx, id, actor.token_id, note, Some(entry_id), None).await?;
                     if let Some(document_id) = receipt {
                         link_document(&mut tx, p.proposer.token_id, document_id, EvidenceTarget::Entry(entry_id), "The document this entry was proposed from.").await?;

@@ -45,3 +45,19 @@ export function when(iso: string | null | undefined): string {
 }
 
 export const fileSize = (bytes: number) => (bytes < 1024 * 1024 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`)
+
+/** Reads "1.5" as 1500 thousandths; null when it is not a quantity. */
+export function toQuantity(text: string): number | null {
+  const cleaned = text.replace(/[,\s]/g, '')
+  return /^\d+(\.\d{0,3})?$/.test(cleaned) ? Math.round(Number(cleaned) * 1000) : null
+}
+
+export const plainQuantity = (thousandths: number) => String(thousandths / 1000)
+
+/** Reads "8.875" or "8.875%" as 88750 parts per million; null when it is not a percentage. */
+export function toPpm(text: string): number | null {
+  const cleaned = text.replace(/[%\s]/g, '')
+  return /^\d+(\.\d{0,4})?$/.test(cleaned) ? Math.round(Number(cleaned) * 10_000) : null
+}
+
+export const percent = (ppm: number) => `${ppm / 10_000}%`

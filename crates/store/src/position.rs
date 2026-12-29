@@ -37,7 +37,8 @@ pub struct Position {
 /// A connection's account name, the balance it reported, the balance the books expected, and its last error.
 type ConnectionState = (String, Option<i64>, Option<i64>, Option<String>, String);
 
-fn dollars(cents: i64) -> String {
+/// "$1,234.50", as the owner reads it.
+pub fn dollars(cents: i64) -> String {
     let whole = (cents.abs() / 100).to_string();
     let mut grouped = String::new();
     for (i, c) in whole.chars().enumerate() {
