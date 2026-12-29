@@ -195,8 +195,12 @@ async fn book_lines(conn: &mut SqliteConnection, company_id: i64) -> StoreResult
     .await?;
     let account_for = |bank: i64, role: PlatformRole| chosen.iter().find(|c| c.0 == bank && c.1 == role.as_str()).map(|c| c.2);
     let locked = locked_through(conn, company_id).await?;
+    let of_invoices = crate::payments::linked_lines(conn, company_id).await?;
     let mut posted = 0;
     for (id, date, amount, description, ledger_account, name, kind, bank, tax) in lines {
+        if of_invoices.contains(&id) {
+            continue;
+        }
         let Some(role) = LineKind::parse(&kind).and_then(platforms::role_for) else { continue };
         // Refunds come off sales unless they have an account of their own.
         let account = account_for(bank, role).or_else(|| if role == PlatformRole::Refunds { account_for(bank, PlatformRole::Sales) } else { None });

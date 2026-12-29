@@ -20,7 +20,7 @@ use sqlx::{FromRow, SqliteConnection};
 use crate::customers::{account_for, account_of_kind, block, invalid, next_number, settings, Uses};
 use crate::journal::{post_entry, post_entry_reversing};
 use crate::platforms::{locked_through, parse_day};
-use crate::{not_found, now, InvoiceDeposit, InvoicePayment, InvoiceSettings, Store, StoreError, StoreResult};
+use crate::{not_found, now, InvoiceDeposit, InvoiceEmail, InvoicePayment, InvoiceSettings, PayLink, Store, StoreError, StoreResult};
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct InvoiceLineDraft {
@@ -154,6 +154,10 @@ pub struct InvoicePage {
     pub credit_notes: Vec<CreditNote>,
     /// What the customer paid beyond their invoices, which can go towards this one.
     pub customer_credit_cents: i64,
+    /// The link it can be paid with, when one was made and it is still owed.
+    pub pay_link: Option<PayLink>,
+    /// Every time it was sent by email, newest first.
+    pub emails: Vec<InvoiceEmail>,
     /// Deposits at the bank that are not in the books yet and may be for this invoice.
     pub deposits: Vec<InvoiceDeposit>,
 }
@@ -200,6 +204,8 @@ pub struct Paper {
     pub taxes: Vec<TaxTotal>,
     pub total_cents: i64,
     pub note: String,
+    /// Where the customer can pay it online.
+    pub pay_url: Option<String>,
 }
 
 /// Which PDF is meant.
@@ -434,6 +440,8 @@ async fn invoice_page(conn: &mut SqliteConnection, company_id: i64, id: i64, tod
     let customer_credit_cents: i64 = sqlx::query_scalar("SELECT credit_cents FROM customer_credits WHERE customer_id = ?1").bind(row.customer_id).fetch_one(&mut *conn).await?;
     let payments = crate::payments::payments_where(conn, company_id, "p.id IN (SELECT payment_id FROM payment_applications WHERE invoice_id = ?2)", id).await?;
     let deposits = if row.owed_cents() > 0 { crate::payments::deposits_for(conn, company_id, &row).await? } else { Vec::new() };
+    let pay_link = if row.owed_cents() > 0 { crate::paylinks::pay_link(conn, id).await? } else { None };
+    let emails = crate::invoicemail::emails_of(conn, id).await?;
     Ok(InvoicePage {
         invoice: row.listed(today)?,
         taxes: stored(&row.taxes)?,
@@ -456,6 +464,8 @@ async fn invoice_page(conn: &mut SqliteConnection, company_id: i64, id: i64, tod
             .map(|(id, number, issue_date, reason, total_cents, excess_cents, entry_id, voided_at, void_reason)| CreditNote { id, number, issue_date, reason, total_cents, excess_cents, entry_id, voided_at, void_reason })
             .collect(),
         customer_credit_cents,
+        pay_link,
+        emails,
         deposits,
     })
 }
@@ -684,6 +694,7 @@ impl Store {
             number: invoice.number,
             reference: invoice.reference,
             note: invoice.note,
+            pay_url: crate::paylinks::pay_link(&mut conn, invoice_id).await?.map(|l| l.url),
         };
         if let Some(id) = note_id {
             let (number, day, reason, net, taxes, total): (String, String, String, i64, String, i64) =
@@ -698,6 +709,7 @@ impl Store {
             (paper.issue_date, paper.due_date, paper.net_cents, paper.taxes, paper.total_cents) = (parse_day(&day)?, None, net, stored(&taxes)?, total);
             paper.note = String::new();
             paper.letterhead.payment_instructions = String::new();
+            paper.pay_url = None;
         }
         Ok(paper)
     }

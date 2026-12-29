@@ -225,6 +225,7 @@ impl World {
             vendor_feeds: Some(vec![Arc::new(Microsoft::new(base.clone(), base.clone()))]),
             tax_providers: None,
             mail: None,
+            smtp: None,
             clis: None,
             shell: None,
             releases: None,

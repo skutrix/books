@@ -10,7 +10,9 @@ use skutrix_books_core::{CoreError, CoreResult};
 use skutrix_books_store::{dollars, Paper};
 use chrono::NaiveDate;
 use krilla::color::rgb;
-use krilla::geom::{PathBuilder, Point, Size, Transform};
+use krilla::action::LinkAction;
+use krilla::annotation::{Annotation, LinkAnnotation, Target};
+use krilla::geom::{PathBuilder, Point, Rect, Size, Transform};
 use krilla::image::Image;
 use krilla::metadata::Metadata;
 use krilla::page::PageSettings;
@@ -103,6 +105,8 @@ enum Mark {
     Text { x: f32, y: f32, face: &'static Face, size: f32, color: Rgb, text: String },
     Rule { y: f32, from: f32, color: Rgb, weight: f32 },
     Logo { width: f32, height: f32 },
+    /// Makes the text at this place open an address.
+    Link { y: f32, width: f32, url: String },
 }
 
 /// The pages while they are filled. `y` is the baseline of the next line.
@@ -357,6 +361,19 @@ fn lay_out(paper: &Paper, logo: Option<&Image>) -> Vec<Vec<Mark>> {
 
     p.block("Note", &paper.note);
     p.block("How to pay", &head.payment_instructions);
+    if let Some(url) = &paper.pay_url {
+        p.make_room(LINE * 2.0);
+        p.text(MARGIN, &BOLD, BODY, accent, "Pay online");
+        p.y += LINE;
+        for line in REGULAR.wrap(url, BODY, RIGHT - MARGIN) {
+            p.make_room(0.0);
+            let (width, y) = (REGULAR.width(&line, BODY), p.y);
+            p.text(MARGIN, &REGULAR, BODY, INK, &line);
+            p.put(Mark::Link { y: y - BODY, width, url: url.clone() });
+            p.y += LINE;
+        }
+        p.y += 10.0;
+    }
     if !head.footer.is_empty() {
         for line in REGULAR.wrap(&head.footer, 8.5, RIGHT - MARGIN) {
             p.make_room(0.0);
@@ -382,6 +399,7 @@ fn write(pages: Vec<Vec<Mark>>, logo: Option<Image>, about: Metadata) -> CoreRes
     document.set_metadata(about);
     for marks in pages {
         let mut page = document.start_page_with(PageSettings::from_wh(WIDTH, HEIGHT).ok_or_else(unwritable)?);
+        let mut links = Vec::new();
         let mut surface = page.surface();
         for mark in marks {
             match mark {
@@ -404,9 +422,15 @@ fn write(pages: Vec<Vec<Mark>>, logo: Option<Image>, about: Metadata) -> CoreRes
                     surface.draw_image(image, size);
                     surface.pop();
                 }
+                Mark::Link { y, width, url } => {
+                    let place = Rect::from_xywh(MARGIN, y, width, LINE).ok_or_else(unwritable)?;
+                    let target = Target::Action(LinkAction::new(url).into());
+                    links.push(Annotation::new_link(LinkAnnotation::new(place, target), Some("Pay this invoice online".into())));
+                }
             }
         }
         surface.finish();
+        links.into_iter().for_each(|link| page.add_annotation(link));
         page.finish();
     }
     document.finish().map_err(|e| CoreError::Invalid(format!("the PDF could not be made: {e:?}")))
@@ -467,6 +491,7 @@ mod tests {
             taxes: vec![TaxTotal { name: "State".into(), rate_ppm: 88_750, base_cents: 150_000, tax_cents: 13_313 }],
             total_cents: 150_000 * lines as i64 + 13_313,
             note: String::new(),
+            pay_url: Some("https://pay.example.com/an-invented-link".into()),
         }
     }
 
@@ -478,10 +503,12 @@ mod tests {
     fn everything_on_the_paper_can_be_read_from_the_pdf() {
         let pdf = render(&paper(1)).unwrap();
         let text = text_of(&pdf);
-        for shown in ["Acme Inc", "Zoë Łukasz & Σία", "INV-1001", "March 1, 2026", "March 31, 2026", "PO 77", "Consulting day 1", "1.5", "$1,000.00", "$1,500.00", "State 8.875%", "$133.13", "$1,633.13", "How to pay", "Example Bank"] {
+        for shown in ["Acme Inc", "Zoë Łukasz & Σία", "INV-1001", "March 1, 2026", "March 31, 2026", "PO 77", "Consulting day 1", "1.5", "$1,000.00", "$1,500.00", "State 8.875%", "$133.13", "$1,633.13", "How to pay", "Example Bank", "Pay online", "https://pay.example.com/an-invented-link"] {
             assert!(text.contains(shown), "{shown} is not in: {text}");
         }
         assert_eq!(pdf, render(&paper(1)).unwrap());
+        assert!(pdf.windows(4).any(|w| w == b"/URI"), "the link opens");
+        assert!(!text_of(&render(&Paper { pay_url: None, ..paper(1) }).unwrap()).contains("Pay online"));
     }
 
     #[test]

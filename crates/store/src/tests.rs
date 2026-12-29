@@ -2731,6 +2731,96 @@ async fn two_customers_cannot_share_a_name() {
     }
 }
 
+/// Books with Stripe set up and an issued invoice of $500 that has a payment link there.
+async fn linked(basis: TaxBasis) -> (Billing, i64, InvoicePage) {
+    let b = Billing::new(basis).await;
+    let offers = b.f.store.platforms(b.f.company).await.unwrap().offers;
+    let offer = offers.iter().find(|o| o.feed == skutrix_books_core::Feed::Stripe).unwrap();
+    let stripe = b.f.store.add_platform(&b.f.human, b.f.company, skutrix_books_core::Feed::Stripe, &suggested(offer)).await.unwrap().bank_account_id;
+    let invoice = b.issued("2026-03-01", vec![b.line(50_000, None, false)]).await;
+    b.link(stripe, invoice.invoice.id, 50_000).await.unwrap();
+    (b, stripe, invoice)
+}
+
+impl Billing {
+    async fn link(&self, account: i64, invoice: i64, cents: i64) -> crate::StoreResult<()> {
+        let made = crate::MadePayLink { external_id: format!("link_{invoice}"), url: format!("https://pay.example.com/{invoice}") };
+        self.f.store.save_pay_link(&self.f.human, self.f.company, invoice, account, &made, cents).await
+    }
+
+    async fn stripe_csv(&self, account: i64, rows: &str) -> crate::ImportSummary {
+        let csv = format!("id,Type,Amount,Fee,Net,Currency,Created (UTC),Description\n{rows}");
+        self.f.store.import_bank_csv(&self.f.maker, self.f.company, account, "stripe.csv", &csv, &CsvOptions::default()).await.unwrap()
+    }
+}
+
+#[tokio::test]
+async fn a_payment_through_a_link_pays_the_invoice_and_is_not_counted_as_a_sale_too() {
+    for basis in [TaxBasis::Accrual, TaxBasis::Cash] {
+        let (b, stripe, invoice) = linked(basis).await;
+        let number = invoice.invoice.number.clone().unwrap();
+        b.stripe_csv(stripe, &format!("txn_1,charge,500.00,14.80,485.20,usd,2026-03-05 18:02,Invoice {number} from Acme Inc\ntxn_2,charge,20.00,1.00,19.00,usd,2026-03-05 18:02,Subscription\n")).await;
+        let page = b.page(invoice.invoice.id).await;
+        assert_eq!((page.invoice.paid_cents, page.invoice.owed_cents, page.payments[0].from_bank), (50_000, 0, true));
+        assert!(page.pay_link.is_none(), "nothing is owed any more");
+        let status = b.f.store.platforms(b.f.company).await.unwrap().platforms.remove(0);
+        assert_eq!((status.clearing_cents, status.open_lines), (48_520 + 1_900, 0));
+        // $500 for the invoice, $20 for the subscription, less the fees. Not $500 more.
+        assert_eq!(b.f.store.position(b.f.company).await.unwrap().net_income_cents, 52_000 - 1_580);
+        let outdated = b.f.store.open_pay_links(b.f.company, true).await.unwrap();
+        assert_eq!(outdated.len(), 1, "the paid link is to be closed");
+        b.f.store.pay_link_closed(outdated[0].id).await.unwrap();
+        assert!(b.f.store.open_pay_links(b.f.company, false).await.unwrap().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn a_line_for_a_linked_invoice_that_does_not_fit_waits_and_others_are_ordinary_sales() {
+    let (b, stripe, invoice) = linked(TaxBasis::Accrual).await;
+    let number = invoice.invoice.number.clone().unwrap();
+    let other = b.issued("2026-03-01", vec![b.line(7_000, None, false)]).await;
+    let unlinked = other.invoice.number.clone().unwrap();
+    // Another amount; money paid back; the number of an invoice without a link; the customer's name with the same amount.
+    let rows = format!(
+        "txn_1,charge,400.00,0.00,400.00,usd,2026-03-05 18:02,Invoice {number} from Acme Inc\ntxn_2,refund,-500.00,0.00,-500.00,usd,2026-03-06 18:02,REFUND FOR CHARGE (Invoice {number} from Acme Inc)\n\
+         txn_3,charge,70.00,0.00,70.00,usd,2026-03-07 18:02,Invoice {unlinked} from Acme Inc\ntxn_4,charge,500.00,0.00,500.00,usd,2026-03-08 18:02,Globex LLC\n"
+    );
+    let summary = b.stripe_csv(stripe, &rows).await;
+    assert_eq!((summary.auto_posted, summary.uncategorized), (2, 2));
+    let page = b.page(invoice.invoice.id).await;
+    assert_eq!((page.invoice.paid_cents, page.deposits.len(), page.deposits[0].why, page.deposits[0].amount_cents), (0, 1, "number", 40_000));
+    assert_eq!(b.page(other.invoice.id).await.invoice.paid_cents, 0);
+}
+
+#[tokio::test]
+async fn an_invoice_has_one_open_link_for_what_is_owed() {
+    let (b, stripe, invoice) = linked(TaxBasis::Accrual).await;
+    let id = invoice.invoice.id;
+    assert_eq!(b.page(id).await.pay_link.unwrap().url, format!("https://pay.example.com/{id}"));
+    assert_eq!(b.f.store.paper(b.f.company, PaperOf::Invoice(id)).await.unwrap().pay_url, Some(format!("https://pay.example.com/{id}")));
+    assert!(b.link(stripe, id, 50_000).await.is_err(), "a second link");
+    assert!(b.f.store.pay_order(&b.f.human, b.f.company, id).await.is_err());
+    let draft = b.draft("2026-03-01", vec![b.line(1_000, None, false)]).await;
+    assert!(b.link(stripe, draft, 1_000).await.is_err(), "a draft");
+    let other = b.issued("2026-03-01", vec![b.line(7_000, None, false)]).await.invoice.id;
+    assert!(b.link(stripe, other, 6_999).await.is_err(), "another amount than is owed");
+    let order = b.f.store.pay_order(&b.f.human, b.f.company, other).await.unwrap();
+    assert_eq!((order.amount_cents, order.description.contains("Acme")), (7_000, true));
+    let insecure = crate::MadePayLink { external_id: "link_x".into(), url: "http://pay.example.com/x".into() };
+    assert!(b.f.store.save_pay_link(&b.f.human, b.f.company, other, stripe, &insecure, 7_000).await.is_err());
+
+    // Turning links on and making them is the owner's, and a bank account takes no payments.
+    assert!(is_forbidden(&b.f.store.save_pay_connection(&b.f.maker, b.f.company, stripe, "key").await.unwrap_err()));
+    assert!(is_forbidden(&b.f.store.pay_order(&b.f.maker, b.f.company, other).await.unwrap_err()));
+    assert!(b.f.store.save_pay_connection(&b.f.human, b.f.company, b.f.bank, "key").await.is_err());
+
+    assert!(b.f.store.open_pay_links(b.f.company, true).await.unwrap().is_empty());
+    b.f.store.void_invoice(&b.f.human, b.f.company, id, "Sent twice", day(TODAY)).await.unwrap();
+    assert_eq!(b.f.store.open_pay_links(b.f.company, true).await.unwrap().len(), 1);
+    assert!(sqlx::query("DELETE FROM pay_links").execute(&b.f.store.pool).await.is_err());
+    assert!(sqlx::query("UPDATE pay_links SET amount_cents = 1").execute(&b.f.store.pool).await.is_err());
+}
+
 #[tokio::test]
 async fn only_the_owner_chooses_a_sales_tax_source_and_keeps_a_rate_that_was_found() {
     let f = fixture().await;

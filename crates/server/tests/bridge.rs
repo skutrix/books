@@ -11,7 +11,7 @@ use skutrix_books_store::TokenRequest;
 use serde_json::{json, Value};
 
 async fn open(dir: &Path) -> Running {
-    start(Config { data_dir: dir.to_path_buf(), addr: SocketAddr::from(([127, 0, 0, 1], 0)), web_dir: None, run_harness: false, secrets: None, connectors: None, vendor_feeds: None, tax_providers: None, mail: None, clis: None, shell: None, releases: None }).await.unwrap()
+    start(Config { data_dir: dir.to_path_buf(), addr: SocketAddr::from(([127, 0, 0, 1], 0)), web_dir: None, run_harness: false, secrets: None, connectors: None, vendor_feeds: None, tax_providers: None, mail: None, smtp: None, clis: None, shell: None, releases: None }).await.unwrap()
 }
 
 struct Client(Child, Option<ChildStdin>, BufReader<ChildStdout>);
@@ -75,7 +75,7 @@ async fn a_program_reaches_the_running_app_and_follows_it() {
     assert!(closed["error"]["message"].as_str().unwrap().contains("not running"), "{closed}");
     // Nor is Skutrix Books with other books on the same port taken for it.
     let elsewhere = tempfile::tempdir().unwrap();
-    let config = Config { data_dir: elsewhere.path().to_path_buf(), addr: before, web_dir: None, run_harness: false, secrets: None, connectors: None, vendor_feeds: None, tax_providers: None, mail: None, clis: None, shell: None, releases: None };
+    let config = Config { data_dir: elsewhere.path().to_path_buf(), addr: before, web_dir: None, run_harness: false, secrets: None, connectors: None, vendor_feeds: None, tax_providers: None, mail: None, smtp: None, clis: None, shell: None, releases: None };
     let _other = start(config).await.unwrap();
     let closed = client.ask(2, "tools/list", json!({}));
     assert!(closed["error"]["message"].as_str().unwrap().contains("not running"), "{closed}");

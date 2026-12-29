@@ -89,6 +89,7 @@ impl Books {
             vendor_feeds: None,
             tax_providers: Some(vec![Arc::new(StateFiles::new(format!("{base}/files"), dir.path().join("sales-tax"))), Arc::new(California::new(&base)), Arc::new(Washington::new(&base))]),
             mail: None,
+            smtp: None,
             clis: None,
             shell: None,
             releases: None,

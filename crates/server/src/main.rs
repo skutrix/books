@@ -60,7 +60,7 @@ async fn main() -> anyhow::Result<()> {
     match cli.command {
         Command::Serve { addr, web_dir, show_ui_token, no_harness } => {
             let addr = addr.unwrap_or_else(|| SocketAddr::from(([127, 0, 0, 1], port::saved(&cli.data_dir))));
-            let running = start(Config { data_dir: cli.data_dir, addr, web_dir, run_harness: !no_harness, secrets: None, connectors: None, vendor_feeds: None, tax_providers: None, mail: None, clis: None, shell: None, releases: None }).await?;
+            let running = start(Config { data_dir: cli.data_dir, addr, web_dir, run_harness: !no_harness, secrets: None, connectors: None, vendor_feeds: None, tax_providers: None, mail: None, smtp: None, clis: None, shell: None, releases: None }).await?;
             println!("Skutrix Books listening on http://{}", running.addr);
             println!("MCP endpoint: http://{}/mcp", running.addr);
             if show_ui_token {

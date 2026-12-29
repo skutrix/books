@@ -13,7 +13,9 @@ mod invoicing;
 pub mod live;
 pub mod mail;
 pub mod mailboxes;
+pub mod mailsend;
 pub mod mcp;
+pub mod paylinks;
 pub mod port;
 pub mod salestax;
 pub mod secrets;
@@ -55,6 +57,8 @@ pub struct Config {
     pub tax_providers: Option<Vec<Arc<dyn salestax::TaxProvider>>>,
     /// How mailboxes are read. `None` is IMAP over TLS.
     pub mail: Option<Arc<dyn mail::MailReader>>,
+    /// How invoices are sent. `None` is SMTP over TLS.
+    pub smtp: Option<mailsend::Smtp>,
     /// The agent CLIs for jobs and the chat. `None` is the standard set.
     pub clis: Option<skutrix_books_harness::Clis>,
     /// The desktop app around the server, if there is one.
@@ -149,7 +153,7 @@ pub fn router(store: Arc<Store>, live: live::Live, chat: assistants::AppChat, co
     );
 
     let protected = Router::new()
-        .nest("/api", api::router().merge(assistants::router()).merge(invoicing::router()).merge(salestax::router()).with_state(store.clone()).layer(axum::Extension(connections)).layer(axum::Extension(mailboxes)).layer(axum::Extension(vendors)).layer(axum::Extension(taxes)).layer(axum::Extension(folder)).layer(axum::Extension(updates)).layer(axum::Extension(live)).layer(axum::Extension(chat)))
+        .nest("/api", api::router().merge(assistants::router()).merge(invoicing::router()).merge(salestax::router()).merge(paylinks::router()).merge(mailsend::router()).with_state(store.clone()).layer(axum::Extension(connections)).layer(axum::Extension(mailboxes)).layer(axum::Extension(vendors)).layer(axum::Extension(taxes)).layer(axum::Extension(folder)).layer(axum::Extension(updates)).layer(axum::Extension(live)).layer(axum::Extension(chat)))
         .nest_service("/mcp", mcp_service)
         .layer(middleware::from_fn_with_state(store, authenticate));
 
@@ -172,7 +176,7 @@ pub async fn start(config: Config) -> anyhow::Result<Running> {
     let ui_token = store.rotate_ui_token().await?.token;
     let addr = listener.local_addr()?;
     let secrets = config.secrets.unwrap_or_else(|| Arc::new(secrets::OsSecrets::new("skutrix-books")));
-    let mailboxes = mailboxes::Mailboxes::new(secrets.clone(), config.mail.unwrap_or_else(|| Arc::new(mail::Imap::new())));
+    let mailboxes = mailboxes::Mailboxes::new(secrets.clone(), config.mail.unwrap_or_else(|| Arc::new(mail::Imap::new())), config.smtp.unwrap_or_default());
     let vendors = vendorfeeds::VendorFeeds::new(secrets.clone(), config.vendor_feeds.unwrap_or_else(vendorfeeds::standard));
     let connections = connectors::Connections::new(secrets, config.connectors.unwrap_or_else(connectors::standard));
     let dir = std::path::absolute(&config.data_dir).unwrap_or_else(|_| config.data_dir.clone());
@@ -216,6 +220,7 @@ pub async fn start(config: Config) -> anyhow::Result<Running> {
             loop {
                 tick.tick().await;
                 connections.sync_due(&store).await;
+                connections.close_links_due(&store).await;
                 mailboxes.check_due(&store).await;
                 vendors.check_due(&store).await;
                 backup.run_due(&store).await;
