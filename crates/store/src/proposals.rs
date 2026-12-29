@@ -14,7 +14,7 @@ use crate::bank::apply_rules;
 use crate::documents::{link_document, EvidenceTarget, LINE_EVIDENCE};
 use crate::journal::{post_entry, post_entry_reversing};
 use crate::missing::{proposal_waits, waits_for_document};
-use crate::{not_found, now, Proposal, ProposalDetail, ProposalEvent, Store, StoreError, StoreResult};
+use crate::{not_found, now, EntryPage, Proposal, ProposalDetail, ProposalEvent, Store, StoreError, StoreResult};
 
 /// Proposals `p` as they are listed. What follows narrows them down.
 fn proposals_sql(narrow: &str) -> sqlx::AssertSqlSafe<String> {
@@ -584,6 +584,36 @@ impl Store {
             tx.commit().await?;
         }
         self.proposal(id).await
+    }
+
+    /// Posts an entry the owner made. The proposal that keeps the reason is written and approved in the same
+    /// transaction, so an entry that cannot be posted leaves nothing behind for someone to review.
+    pub async fn record_journal_entry(&self, actor: &Actor, company_id: i64, draft: &EntryDraft, reason: &str) -> StoreResult<EntryPage> {
+        ensure(actor, Action::Administer)?;
+        let reason = reason.trim();
+        if reason.is_empty() {
+            return bad("say why this entry is needed; the reason is kept with it");
+        }
+        let payload = serde_json::to_value(draft).expect("draft serializes");
+        let entry_id = {
+            let _guard = self.write.lock().await;
+            // Read under the lock, so that the period cannot be closed in between.
+            if let Some(through) = self.company(company_id).await?.locked_through {
+                if draft.entry_date.format("%Y-%m-%d").to_string() <= through {
+                    return bad(format!("the books are locked through {through}, so nothing can be posted on {}; choose a later date", draft.entry_date));
+                }
+            }
+            let mut tx = self.begin_write().await?;
+            validate_payload(&mut tx, company_id, ProposalKind::JournalEntry, &payload, None).await?;
+            let id = insert_proposal(&mut tx, company_id, ProposalKind::JournalEntry, &payload, reason, None, None, actor.token_id).await?;
+            let entry_id = post_entry(&mut tx, company_id, draft, Some(id), None, actor.token_id).await?;
+            mark_posted(&mut tx, id, actor.token_id, "Entered and approved by the owner", Some(entry_id), None).await?;
+            // The new entry may be the other side of a line already imported.
+            crate::reconcile::auto_match_company(&mut tx, company_id).await?;
+            tx.commit().await?;
+            entry_id
+        };
+        self.entry_page(company_id, entry_id).await
     }
 
     /// Approves a proposal and applies it in the same transaction.

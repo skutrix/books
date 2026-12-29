@@ -125,6 +125,12 @@ However it was read, a statement is then placed in the books the same way:
 - Lines already imported gain `details`; lines the books lack are imported. A later export of the same period adds nothing twice. An amount that contradicts the books stops everything.
 - When the books agree with the closing balance, the reconciliation is recorded; otherwise the result says why not.
 
+## Entries made by hand
+
+The owner can write an entry on the Journal page, with "New entry", for what no bank line shows: two or more lines, each a debit or a credit to one account, that come to the same total on both sides. It posts at once and needs a reason, which is kept with it as a proposal that the owner made and approved. An entry that does not balance, uses an inactive account or is dated in a locked period is refused, and nothing of it is kept.
+
+If an imported bank line of the same amount and about the same date is still open, and nothing else fits, the entry is linked to it as usual, so it is not booked twice. Assistants cannot post entries this way. They propose them (`propose_journal_entry`), and another session reviews them.
+
 ## Reconciling to statements
 
 Every statement that has been read is tracked and compared with the books again whenever they are looked at (`list_statement_reconciliations`, the Reconcile tab under Transactions, and "Statements that do not reconcile" on the Review page). The comparison is made by fixed rules:

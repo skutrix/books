@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
-import { BookText, SearchX } from 'lucide-react'
+import { BookText, Plus, SearchX } from 'lucide-react'
 import { useState } from 'react'
 import { api, money, type Account, type Company, type JournalEntry, type JournalPage } from '../api'
 import { Evidence } from '../evidence'
@@ -7,7 +7,7 @@ import { count, day } from '../format'
 import { LongList, ROW, useLongList } from '../longlist'
 import { filterQuery, RecordFilterBar, useRecordFilter } from '../recordfilter'
 import { go } from '../router'
-import { Badge, Clip, Empty, ErrorNote, Loading, PageTitle, Row, SidePanel, Td, Th, Two } from '../ui'
+import { Badge, Button, Clip, Empty, ErrorNote, Loading, PageTitle, Row, SidePanel, Td, Th, Two } from '../ui'
 
 /** What an entry moves: the accounts it takes from and the ones it adds to. */
 function flow(entry: JournalEntry): string {
@@ -32,7 +32,11 @@ export function Journal({ company }: { company: Company }) {
 
   return (
     <>
-      <PageTitle title="Journal" />
+      <PageTitle title="Journal">
+        <Button icon={Plus} onClick={() => go('/journal/new')}>
+          New entry
+        </Button>
+      </PageTitle>
       <ErrorNote error={journal.error ?? accounts.error} />
       {evidence && (
         <SidePanel title="Documents" subtitle={`Entry #${evidence.seq} · ${day(evidence.entry_date)}`} close={() => setEvidence(null)}>

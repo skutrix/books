@@ -159,7 +159,7 @@ pub fn router() -> Router<App> {
         .route("/companies/{company}/bank-accounts/{bank}/connection/auto-sync", post(connection_auto_sync))
         .route("/companies/{company}/rules", get(list_rules))
         .route("/companies/{company}/proposals", get(list_proposals).post(create_proposal))
-        .route("/companies/{company}/journal", get(list_journal))
+        .route("/companies/{company}/journal", get(list_journal).post(record_entry))
         .route("/companies/{company}/trial-balance", get(trial_balance))
         .route("/companies/{company}/verify", get(verify))
         .route("/companies/{company}/lock", post(lock_period))
@@ -481,14 +481,19 @@ async fn set_entry_payee(State(store): State<App>, Extension(actor): Extension<A
     ok(store.set_entry_payee(&actor, company, id, &body.payee).await?)
 }
 
+/// An entry the owner makes or corrects, and why.
 #[derive(Deserialize)]
-struct Correction {
+struct OwnEntry {
     #[serde(flatten)]
-    entry: skutrix_books_core::ledger::EntryDraft,
+    entry: EntryDraft,
     reason: String,
 }
 
-async fn correct_entry(State(store): State<App>, Extension(actor): Extension<Actor>, Path((company, id)): Path<(i64, i64)>, Json(body): Json<Correction>) -> ApiResult<Value> {
+async fn record_entry(State(store): State<App>, Extension(actor): Extension<Actor>, Path(company): Path<i64>, Json(body): Json<OwnEntry>) -> ApiResult<Value> {
+    ok(store.record_journal_entry(&actor, company, &body.entry, &body.reason).await?)
+}
+
+async fn correct_entry(State(store): State<App>, Extension(actor): Extension<Actor>, Path((company, id)): Path<(i64, i64)>, Json(body): Json<OwnEntry>) -> ApiResult<Value> {
     ok(store.correct_entry(&actor, company, id, &body.entry, &body.reason).await?)
 }
 

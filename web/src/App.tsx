@@ -29,6 +29,7 @@ import { Documents } from './pages/Documents'
 import { EntryPage } from './pages/EntryPage'
 import { Home } from './pages/Home'
 import { Journal } from './pages/Journal'
+import { NewEntry } from './pages/NewEntry'
 import { Platforms } from './pages/Platforms'
 import { Reports } from './pages/Reports'
 import { Review } from './pages/Review'
@@ -226,6 +227,7 @@ function Page({ company, path }: { company: Company; path: string }) {
     case 'accounts':
       return id ? <AccountPage key={id} company={company} id={id} /> : <Accounts company={company} />
     case 'journal':
+      if (a === 'new') return <NewEntry company={company} />
       return id ? <EntryPage key={id} company={company} entryId={id} /> : <Journal company={company} />
     case 'reports':
       return <Reports company={company} view={a} />

@@ -277,6 +277,29 @@ async fn import_propose_review_post_across_api_and_mcp() {
     assert_eq!(history.as_array().unwrap().len(), 1);
 }
 
+#[tokio::test]
+async fn only_the_owner_posts_an_entry_directly() {
+    let h = Harness::new().await;
+    let ui = h.running.ui_token.clone();
+    let (_, company) = h.api(&ui, "POST", "/companies", Some(json!({ "name": "Acme Inc", "entity_type": "c_corp", "tax_basis": "cash" }))).await;
+    let base = format!("/companies/{}", company["id"]);
+    let (_, accounts) = h.api(&ui, "GET", &format!("{base}/accounts"), None).await;
+    let account = |code: &str| accounts.as_array().unwrap().iter().find(|a| a["code"] == code).unwrap()["id"].clone();
+    let entry = |credit: i64| {
+        json!({ "entry_date": "2026-01-31", "memo": "Equipment put in by the owner", "reason": "Bought before the company had an account",
+                "lines": [{ "account_id": account("1500"), "amount_cents": 90000 }, { "account_id": account("3100"), "amount_cents": credit }] })
+    };
+    let journal = format!("{base}/journal");
+    let (status, refused) = h.api(&h.token("interactive", "chat").await, "POST", &journal, Some(entry(-90000))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{refused}");
+    let (status, refused) = h.api(&ui, "POST", &journal, Some(entry(-80000))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+    let (status, page) = h.api(&ui, "POST", &journal, Some(entry(-90000))).await;
+    assert_eq!((status, &page["entry"]["seq"]), (StatusCode::OK, &json!(1)), "{page}");
+    let (_, listed) = h.api(&ui, "GET", &journal, None).await;
+    assert_eq!(listed["all_entries"], 1, "{listed}");
+}
+
 /// Imports three lines and handles them with one categorize_bank_transactions call.
 async fn w_batch(h: &Harness, maker: &str, ui: &str, company_id: i64, checking: i64, hosting: i64) {
     // An entry already in the books for one of the lines, far enough away in date not to be linked on import.

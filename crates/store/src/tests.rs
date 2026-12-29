@@ -333,6 +333,73 @@ async fn entries_must_match_the_bank_line_and_the_company() {
 }
 
 #[tokio::test]
+async fn the_owners_entry_posts_at_once_with_its_reason() {
+    let f = fixture().await;
+    let software = f.account("6010").await;
+    let line = |account_id, amount_cents| LineDraft { account_id, amount_cents, memo: String::new() };
+    let draft = EntryDraft {
+        entry_date: NaiveDate::from_ymd_opt(2026, 1, 31).unwrap(),
+        memo: "Move January software out of hosting".into(),
+        lines: vec![line(software, 3000), line(f.sales, 2000), line(f.hosting, -5000)],
+    };
+    for agent in [&f.maker, &f.reviewer] {
+        assert!(is_forbidden(&f.store.record_journal_entry(agent, f.company, &draft, "r").await.unwrap_err()), "only the owner posts without a review");
+    }
+
+    let page = f.store.record_journal_entry(&f.human, f.company, &draft, " It was booked to hosting ").await.unwrap();
+    assert_eq!((page.entry.seq, page.entry.lines.len(), page.posted_by.as_str()), (1, 3, "owner"));
+    let why = page.proposal.unwrap();
+    assert_eq!((why.rationale.as_str(), why.proposed_by.as_str(), why.reviewed_by.as_deref()), ("It was booked to hosting", "owner", Some("owner")));
+    let proposal = f.store.proposal(why.id).await.unwrap();
+    assert_eq!((proposal.proposal.status.as_str(), proposal.proposal.result_entry_id), ("posted", Some(page.entry.id)));
+    assert_eq!(proposal.events.iter().map(|e| e.action.as_str()).collect::<Vec<_>>(), ["proposed", "approved"]);
+    assert!(f.store.verify_chain(f.company).await.unwrap().ok);
+}
+
+#[tokio::test]
+async fn an_entry_that_cannot_be_posted_leaves_nothing_behind() {
+    let f = fixture().await;
+    let other = f.store.create_company(&f.human, "Example LLC", EntityType::LlcSingle, TaxBasis::Cash).await.unwrap().id;
+    let foreign = f.store.accounts(other).await.unwrap()[0].id;
+    let closed = f.account("6900").await;
+    f.store.update_account(&f.human, closed, None, Some(false)).await.unwrap();
+    f.store.lock_period(&f.human, f.company, NaiveDate::from_ymd_opt(2026, 1, 31).unwrap()).await.unwrap();
+    let draft = |day: &str, lines: &[(i64, i64)]| EntryDraft {
+        entry_date: day.parse().unwrap(),
+        memo: "m".into(),
+        lines: lines.iter().map(|(account_id, amount_cents)| LineDraft { account_id: *account_id, amount_cents: *amount_cents, memo: String::new() }).collect(),
+    };
+    let good = [(f.hosting, 5000), (f.sales, -5000)];
+    for (entry, reason, says) in [
+        (draft("2026-02-01", &[(f.hosting, 5000), (f.sales, -4999)]), "r", "does not balance"),
+        (draft("2026-02-01", &[(f.hosting, 5000)]), "r", "at least two lines"),
+        (draft("2026-02-01", &[(f.hosting, 5000), (f.sales, -5000), (f.checking, 0)]), "r", "zero amount"),
+        (draft("2026-02-01", &[(f.hosting, 5000), (foreign, -5000)]), "r", "does not exist in this company"),
+        (draft("2026-02-01", &[(f.hosting, 5000), (closed, -5000)]), "r", "inactive"),
+        (draft("2026-02-01", &good), "  ", "say why"),
+        (draft("2026-01-31", &good), "r", "locked through 2026-01-31"),
+    ] {
+        let err = f.store.record_journal_entry(&f.human, f.company, &entry, reason).await.unwrap_err();
+        assert!(err.to_string().contains(says), "{says}: {err}");
+    }
+    assert!(f.store.journal(f.company, None, 10).await.unwrap().is_empty());
+    assert!(f.store.proposals(f.company, None, 10).await.unwrap().is_empty(), "nothing is left waiting for a review");
+
+    // The first open day is the day after the lock.
+    f.store.record_journal_entry(&f.human, f.company, &draft("2026-02-01", &good), "r").await.unwrap();
+}
+
+#[tokio::test]
+async fn the_owners_entry_is_linked_to_the_bank_line_it_accounts_for() {
+    let f = fixture().await;
+    import(&f).await;
+    let line = |account_id, amount_cents| LineDraft { account_id, amount_cents, memo: String::new() };
+    let draft = EntryDraft { entry_date: NaiveDate::from_ymd_opt(2026, 1, 5).unwrap(), memo: "Hosting".into(), lines: vec![line(f.hosting, 2500), line(f.checking, -2500)] };
+    let page = f.store.record_journal_entry(&f.human, f.company, &draft, "r").await.unwrap();
+    assert_eq!((page.bank_lines.len(), page.bank_lines[0].how.as_str()), (1, "matched"), "so it is not booked a second time");
+}
+
+#[tokio::test]
 async fn locked_periods_reject_postings() {
     let f = fixture().await.without_documents(&["6000"]).await;
     import(&f).await;
