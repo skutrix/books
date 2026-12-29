@@ -133,6 +133,15 @@ If an imported bank line of the same amount and about the same date is still ope
 
 A payment that was for several things is divided under Transactions, with "Split": each part gets an account and an amount, and the parts must add up to the payment. What was taken off, such as a fee kept back from a deposit, gets a minus. It is one entry, dated as the bank line, posted and refused by the same rules.
 
+## Opening balances
+
+Books that take over from other software, or from none, start with what each account stood at. The owner enters that once on the Accounts page, under "Opening balances": the day, an amount for each account as it is usually shown, and where the figures come from. It becomes one entry.
+
+- When the amounts do not balance, the page says by how much. The difference is booked only when the owner names the equity account it belongs to.
+- The day has to be before every entry and bank line in the books, since those would count twice. Income and expenses are entered only when the books take over partway through a year.
+- Reconciling counts these balances as money the bank had on that day, so an account can be reconciled from its first imported statement on. This holds only for opening balances set on this page: an entry that an assistant proposed for the purpose does not count as one.
+- A mistake is corrected on the entry's page. Once the entry is reversed, opening balances can be set again.
+
 ## Reconciling to statements
 
 Every statement that has been read is tracked and compared with the books again whenever they are looked at (`list_statement_reconciliations`, the Reconcile tab under Transactions, and "Statements that do not reconcile" on the Review page). The comparison is made by fixed rules:

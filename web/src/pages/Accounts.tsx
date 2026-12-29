@@ -1,20 +1,12 @@
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { Ellipsis, ListTree, Pencil, Plus, Power } from 'lucide-react'
 import { Fragment, useState } from 'react'
-import { api, money, type Account, type AccountType, type BankAccount, type Company, type TrialBalanceRow } from '../api'
-import { freeCode, KINDS, kindOf } from '../chart'
+import { api, money, type Account, type BankAccount, type Company, type TrialBalanceRow } from '../api'
+import { freeCode, KINDS, kindOf, TYPES } from '../chart'
 import { useRefresh } from '../refresh'
 import { go } from '../router'
 import { useNotify } from '../undo'
 import { Badge, Button, cx, Empty, ErrorNote, Field, Input, Loading, Menu, PageTitle, Row, Select, SidePanel, Table, Td } from '../ui'
-
-const TYPES: { type: AccountType; label: string; creditNormal: boolean }[] = [
-  { type: 'asset', label: 'Assets', creditNormal: false },
-  { type: 'liability', label: 'Liabilities', creditNormal: true },
-  { type: 'equity', label: 'Equity', creditNormal: true },
-  { type: 'income', label: 'Income', creditNormal: true },
-  { type: 'expense', label: 'Expenses', creditNormal: false },
-]
 
 /** A new account, or a new name for one. */
 function AccountForm({ company, account, accounts, close }: { company: Company; account?: Account; accounts: Account[]; close: () => void }) {
@@ -116,6 +108,7 @@ export function Accounts({ company }: { company: Company }) {
           </>
         }
       >
+        <Button onClick={() => go('/accounts/opening')}>Opening balances</Button>
         <Button icon={Plus} onClick={() => setEditing('new')}>
           Add account
         </Button>

@@ -384,6 +384,14 @@ pub(crate) async fn ensure_reversible(conn: &mut SqliteConnection, company_id: i
     Ok(())
 }
 
+/// What an entry that the owner makes is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OwnEntryKind {
+    ByHand,
+    BankLine(i64),
+    Opening,
+}
+
 struct LineToBook {
     date: NaiveDate,
     amount_cents: i64,
@@ -598,7 +606,7 @@ impl Store {
 
     /// Posts an entry the owner made.
     pub async fn record_journal_entry(&self, actor: &Actor, company_id: i64, draft: &EntryDraft, reason: &str) -> StoreResult<EntryPage> {
-        self.record_own_entry(actor, company_id, draft, reason, None).await
+        self.record_own_entry(actor, company_id, draft, reason, OwnEntryKind::ByHand).await
     }
 
     /// Posts a bank line that the owner divided over several accounts.
@@ -607,28 +615,39 @@ impl Store {
         let line = self.line_to_book(company_id, bank_transaction_id).await?;
         let memo = Some(memo.trim()).filter(|m| !m.is_empty()).map_or(line.description, String::from);
         let draft = EntryDraft::for_split_transaction(line.date, memo, line.ledger_account_id, line.amount_cents, parts)?;
-        self.record_own_entry(actor, company_id, &draft, reason, Some(bank_transaction_id)).await
+        self.record_own_entry(actor, company_id, &draft, reason, OwnEntryKind::BankLine(bank_transaction_id)).await
     }
 
     /// The proposal that keeps the reason is written and approved in the same transaction, so an entry that
     /// cannot be posted leaves nothing behind for someone to review.
-    async fn record_own_entry(&self, actor: &Actor, company_id: i64, draft: &EntryDraft, reason: &str, bank_transaction_id: Option<i64>) -> StoreResult<EntryPage> {
+    pub(crate) async fn record_own_entry(&self, actor: &Actor, company_id: i64, draft: &EntryDraft, reason: &str, kind: OwnEntryKind) -> StoreResult<EntryPage> {
         ensure(actor, Action::Administer)?;
         let reason = reason.trim();
         if reason.is_empty() {
             return bad("say why this entry is needed; the reason is kept with it");
         }
-        let payload = serde_json::to_value(draft).expect("draft serializes");
+        let bank_transaction_id = if let OwnEntryKind::BankLine(id) = kind { Some(id) } else { None };
+        let mut payload = serde_json::to_value(draft).expect("draft serializes");
+        if kind == OwnEntryKind::Opening {
+            payload[crate::opening::MARK] = true.into();
+        }
         let entry_id = {
             let _guard = self.write.lock().await;
             // Read under the lock, so that the period cannot be closed in between.
             if let Some(through) = self.company(company_id).await?.locked_through {
                 if draft.entry_date.format("%Y-%m-%d").to_string() <= through {
-                    let instead = if bank_transaction_id.is_some() { "; this bank line is from a closed period" } else { "; choose a later date" };
+                    let instead = match kind {
+                        OwnEntryKind::ByHand => "; choose a later date",
+                        OwnEntryKind::BankLine(_) => "; this bank line is from a closed period",
+                        OwnEntryKind::Opening => "; opening balances have to be set before a period is locked",
+                    };
                     return bad(format!("the books are locked through {through}, so nothing can be posted on {}{instead}", draft.entry_date));
                 }
             }
             let mut tx = self.begin_write().await?;
+            if kind == OwnEntryKind::Opening {
+                crate::opening::ensure_nothing_before(&mut tx, company_id, draft.entry_date).await?;
+            }
             validate_payload(&mut tx, company_id, ProposalKind::JournalEntry, &payload, bank_transaction_id).await?;
             let id = insert_proposal(&mut tx, company_id, ProposalKind::JournalEntry, &payload, reason, bank_transaction_id, None, actor.token_id).await?;
             let entry_id = post_entry(&mut tx, company_id, draft, Some(id), bank_transaction_id, actor.token_id).await?;

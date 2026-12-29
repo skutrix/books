@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::money::format_cents;
-use crate::{invalid, CoreResult};
+use crate::{invalid, AccountType, CoreResult};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LineDraft {
@@ -97,6 +97,45 @@ impl EntryDraft {
         let mut lines = vec![LineDraft { account_id: bank_ledger_account_id, amount_cents: bank_amount_cents, memo: String::new() }];
         lines.extend(parts.iter().map(|p| LineDraft { account_id: p.account_id, amount_cents: away * p.amount_cents, memo: p.memo.clone() }));
         Ok(EntryDraft { entry_date, memo, lines })
+    }
+}
+
+/// What one account stood at when the books begin, the way its kind is usually shown: what is owned, owed,
+/// put in, earned or spent is positive. An amount that goes the other way, such as a loss carried forward, is negative.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpeningBalance {
+    pub account_id: i64,
+    pub amount_cents: i64,
+}
+
+impl EntryDraft {
+    /// The entry that starts the books. What the balances do not explain is never booked unasked: it is
+    /// refused, unless the owner named the equity account that it belongs to.
+    pub fn for_opening_balances(entry_date: NaiveDate, balances: &[(OpeningBalance, AccountType)], rest: Option<(i64, AccountType)>) -> CoreResult<Self> {
+        let mut seen = std::collections::HashSet::new();
+        if !balances.iter().map(|(b, _)| b.account_id).chain(rest.map(|(id, _)| id)).all(|id| seen.insert(id)) {
+            return invalid("each account can have one opening balance, and the account for the rest cannot have one of its own");
+        }
+        if rest.is_some_and(|(_, kind)| kind != AccountType::Equity) {
+            return invalid("the rest can only go to an equity account");
+        }
+        let mut lines: Vec<LineDraft> = Vec::new();
+        for (balance, kind) in balances.iter().filter(|(b, _)| b.amount_cents != 0) {
+            let debit = matches!(kind, AccountType::Asset | AccountType::Expense);
+            lines.push(LineDraft { account_id: balance.account_id, amount_cents: if debit { balance.amount_cents } else { -balance.amount_cents }, memo: String::new() });
+        }
+        if lines.is_empty() {
+            return invalid("enter at least one balance");
+        }
+        let difference: i128 = lines.iter().map(|l| l.amount_cents as i128).sum();
+        if difference != 0 {
+            let cents = i64::try_from(difference).map_err(|_| crate::CoreError::Invalid("the balances are too large".into()))?;
+            let Some((account_id, _)) = rest else {
+                return invalid(format!("the balances do not agree: {} is not accounted for. Check them, or choose the equity account it belongs to", format_cents(cents)));
+            };
+            lines.push(LineDraft { account_id, amount_cents: -cents, memo: String::new() });
+        }
+        Ok(EntryDraft { entry_date, memo: "Opening balances".into(), lines })
     }
 }
 
@@ -240,6 +279,36 @@ mod tests {
             (vec![part(20, i64::MAX), part(30, i64::MAX)], "add up to"),
         ] {
             let err = split(-2500, &parts).unwrap_err().to_string();
+            assert!(err.contains(says), "{says}: {err}");
+        }
+    }
+
+    #[test]
+    fn opening_balances_book_a_difference_only_where_the_owner_said() {
+        use AccountType::*;
+        let of = |balances: &[(i64, i64, AccountType)], rest| {
+            let balances: Vec<_> = balances.iter().map(|(account_id, amount_cents, kind)| (OpeningBalance { account_id: *account_id, amount_cents: *amount_cents }, *kind)).collect();
+            EntryDraft::for_opening_balances(date(), &balances, rest)
+        };
+        let amounts = |d: EntryDraft| d.lines.iter().map(|l| (l.account_id, l.amount_cents)).collect::<Vec<_>>();
+
+        // Bank, card, stock, loss so far, and income and expenses since the year began.
+        let full = of(&[(1, 9000, Asset), (2, 2000, Liability), (3, 8000, Equity), (4, -1500, Equity), (5, 700, Income), (6, 200, Expense), (7, 0, Asset)], None).unwrap();
+        assert!(full.validate().is_ok());
+        assert_eq!(amounts(full), [(1, 9000), (2, -2000), (3, -8000), (4, 1500), (5, -700), (6, 200)]);
+        let rest = of(&[(1, 9000, Asset), (2, 2000, Liability)], Some((3, Equity))).unwrap();
+        assert!(rest.validate().is_ok());
+        assert_eq!(amounts(rest), [(1, 9000), (2, -2000), (3, -7000)]);
+
+        for (balances, rest, says) in [
+            (vec![(1, 9000, Asset), (2, 2000, Liability)], None, "70.00 is not accounted for"),
+            (vec![(1, 9000, Asset)], Some((2, Liability)), "only go to an equity account"),
+            (vec![(1, 9000, Asset), (3, 100, Equity)], Some((3, Equity)), "one of its own"),
+            (vec![(1, 9000, Asset), (1, 100, Asset)], Some((3, Equity)), "one opening balance"),
+            (vec![(1, 0, Asset)], Some((3, Equity)), "at least one balance"),
+            (vec![], None, "at least one balance"),
+        ] {
+            let err = of(&balances, rest).unwrap_err().to_string();
             assert!(err.contains(says), "{says}: {err}");
         }
     }

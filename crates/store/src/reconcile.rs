@@ -10,6 +10,7 @@ use chrono::NaiveDate;
 use serde::Serialize;
 use sqlx::{FromRow, SqliteConnection};
 
+use crate::opening::OPENING_ENTRIES;
 use crate::{not_found, now, BankTransaction, Store, StoreError, StoreResult, SYSTEM_TOKEN_ID};
 
 /// A line and an entry this many days apart or fewer are linked without being asked, when nothing else fits either.
@@ -26,7 +27,7 @@ pub(crate) struct AccountEntry {
     pub(crate) memo: String,
     /// Net movement on the ledger account, positive for money in.
     pub(crate) amount_cents: i64,
-    /// Date of the bank line this entry is linked to, if any.
+    /// Date of the bank line this entry is linked to, if any. For opening balances, their own date.
     pub(crate) bank_date: Option<String>,
     /// Reversed entries and their reversals cancel out and are never linked to a bank line.
     pub(crate) reversed: bool,
@@ -36,11 +37,14 @@ pub(crate) struct AccountEntry {
 }
 
 /// `?1` ledger account, `?2` bank account.
-const ACCOUNT_ENTRIES_SQL: &str = "SELECT e.id, e.seq, e.entry_date, e.memo, SUM(l.amount_cents) AS amount_cents,
-        (SELECT t.posted_date FROM bank_transactions t
+/// Opening balances have no line at the bank, but the bank had that money on their day.
+fn account_entries_sql() -> String {
+    format!("SELECT e.id, e.seq, e.entry_date, e.memo, SUM(l.amount_cents) AS amount_cents,
+        COALESCE((SELECT t.posted_date FROM bank_transactions t
           WHERE t.bank_account_id = ?2
             AND (t.id = e.bank_transaction_id
-                 OR t.id = (SELECT m.bank_transaction_id FROM bank_matches m WHERE m.entry_id = e.id AND m.bank_account_id = ?2))) AS bank_date,
+                 OR t.id = (SELECT m.bank_transaction_id FROM bank_matches m WHERE m.entry_id = e.id AND m.bank_account_id = ?2))),
+                 CASE WHEN e.id IN {OPENING_ENTRIES} THEN e.entry_date END) AS bank_date,
         (e.reverses_entry_id IS NOT NULL
          OR EXISTS (SELECT 1 FROM journal_entries r WHERE r.reverses_entry_id = e.id AND r.posted = 1)) AS reversed,
         (SELECT group_concat(a.code || ' ' || a.name, ', ') FROM journal_lines o JOIN accounts a ON a.id = o.account_id
@@ -49,10 +53,11 @@ const ACCOUNT_ENTRIES_SQL: &str = "SELECT e.id, e.seq, e.entry_date, e.memo, SUM
      FROM journal_entries e JOIN journal_lines l ON l.entry_id = e.id
      WHERE e.posted = 1 AND l.account_id = ?1
      GROUP BY e.id HAVING SUM(l.amount_cents) <> 0
-     ORDER BY e.entry_date, e.seq";
+     ORDER BY e.entry_date, e.seq")
+}
 
 pub(crate) async fn account_entries(conn: &mut SqliteConnection, ledger_account_id: i64, bank_account_id: i64) -> StoreResult<Vec<AccountEntry>> {
-    Ok(sqlx::query_as(ACCOUNT_ENTRIES_SQL).bind(ledger_account_id).bind(bank_account_id).fetch_all(&mut *conn).await?)
+    Ok(sqlx::query_as(sqlx::AssertSqlSafe(account_entries_sql())).bind(ledger_account_id).bind(bank_account_id).fetch_all(&mut *conn).await?)
 }
 
 fn day(text: &str) -> StoreResult<NaiveDate> {

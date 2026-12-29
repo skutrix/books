@@ -314,6 +314,26 @@ async fn only_the_owner_posts_an_entry_or_a_split_directly() {
     assert_eq!((status, page["entry"]["lines"].as_array().map(Vec::len)), (StatusCode::OK, Some(3)), "{page}");
 }
 
+#[tokio::test]
+async fn the_owner_sets_opening_balances_over_the_api() {
+    let h = Harness::new().await;
+    let ui = h.running.ui_token.clone();
+    let (_, company) = h.api(&ui, "POST", "/companies", Some(json!({ "name": "Acme Inc", "entity_type": "c_corp", "tax_basis": "cash" }))).await;
+    let base = format!("/companies/{}", company["id"]);
+    let (_, accounts) = h.api(&ui, "GET", &format!("{base}/accounts"), None).await;
+    let account = |code: &str| accounts.as_array().unwrap().iter().find(|a| a["code"] == code).unwrap()["id"].clone();
+    let path = format!("{base}/opening-balances");
+    let body = |rest: Value| json!({ "entry_date": "2025-12-31", "reason": "old books", "rest_account_id": rest, "balances": [{ "account_id": account("1000"), "amount_cents": 100000 }] });
+    let (status, refused) = h.api(&h.token("interactive", "chat").await, "POST", &path, Some(body(account("3000")))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{refused}");
+    let (status, refused) = h.api(&ui, "POST", &path, Some(body(Value::Null))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+    let (status, page) = h.api(&ui, "POST", &path, Some(body(account("3000")))).await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    let (_, state) = h.api(&ui, "GET", &path, None).await;
+    assert_eq!(state, json!({ "entry_id": page["entry"]["id"], "first_activity": null }));
+}
+
 /// Imports three lines and handles them with one categorize_bank_transactions call.
 async fn w_batch(h: &Harness, maker: &str, ui: &str, company_id: i64, checking: i64, hosting: i64) {
     // An entry already in the books for one of the lines, far enough away in date not to be linked on import.

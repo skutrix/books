@@ -85,6 +85,7 @@ pub fn router() -> Router<App> {
         .route("/companies", get(list_companies).post(create_company))
         .route("/companies/{company}/settings", post(update_company))
         .route("/companies/{company}/accounts", get(list_accounts).post(create_account))
+        .route("/companies/{company}/opening-balances", get(opening_state).post(record_opening))
         .route("/accounts/{id}", post(update_account))
         .route("/companies/{company}/accounts/{id}/register", get(account_register))
         .route("/companies/{company}/position", get(position))
@@ -492,6 +493,21 @@ struct OwnEntry {
 
 async fn record_entry(State(store): State<App>, Extension(actor): Extension<Actor>, Path(company): Path<i64>, Json(body): Json<OwnEntry>) -> ApiResult<Value> {
     ok(store.record_journal_entry(&actor, company, &body.entry, &body.reason).await?)
+}
+
+async fn opening_state(State(store): State<App>, Path(company): Path<i64>) -> ApiResult<Value> {
+    ok(store.opening_state(company).await?)
+}
+
+#[derive(Deserialize)]
+struct Opening {
+    #[serde(flatten)]
+    opening: skutrix_books_store::OpeningBalances,
+    reason: String,
+}
+
+async fn record_opening(State(store): State<App>, Extension(actor): Extension<Actor>, Path(company): Path<i64>, Json(body): Json<Opening>) -> ApiResult<Value> {
+    ok(store.record_opening_balances(&actor, company, &body.opening, &body.reason).await?)
 }
 
 async fn correct_entry(State(store): State<App>, Extension(actor): Extension<Actor>, Path((company, id)): Path<(i64, i64)>, Json(body): Json<OwnEntry>) -> ApiResult<Value> {
