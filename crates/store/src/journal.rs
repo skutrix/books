@@ -1,7 +1,7 @@
 //! Posting to and reading from the ledger.
 
 use skutrix_books_core::ledger::{entry_hash, EntryDraft, LineDraft, GENESIS_HASH};
-use skutrix_books_core::reports::{self, AccountTotal, BalanceSheet, ProfitAndLoss};
+use skutrix_books_core::reports::{self, AccountTotal, BalanceSheet, ProfitAndLoss, ReportPeriods};
 use skutrix_books_core::AccountType;
 use chrono::NaiveDate;
 use serde::Serialize;
@@ -246,12 +246,17 @@ impl Store {
         Ok(reports::profit_and_loss(from, to, &self.account_totals(company_id, from, to).await?))
     }
 
+    /// The usual periods for a report made on `today`, by the company's fiscal year.
+    pub async fn report_periods(&self, company_id: i64, today: NaiveDate) -> StoreResult<ReportPeriods> {
+        Ok(reports::periods(today, self.company(company_id).await?.fiscal_year_end_month as u32))
+    }
+
     /// What the company owns and owes at the end of `as_of`.
     pub async fn balance_sheet(&self, company_id: i64, as_of: NaiveDate) -> StoreResult<BalanceSheet> {
-        self.company(company_id).await?;
+        let year_start = reports::year_start(as_of, self.company(company_id).await?.fiscal_year_end_month as u32);
         let balances = self.account_totals(company_id, None, Some(as_of)).await?;
-        let year_to_date = self.account_totals(company_id, Some(reports::year_start(as_of)), Some(as_of)).await?;
-        Ok(reports::balance_sheet(as_of, &balances, &year_to_date))
+        let year_to_date = self.account_totals(company_id, Some(year_start), Some(as_of)).await?;
+        Ok(reports::balance_sheet(as_of, year_start, &balances, &year_to_date))
     }
 
     /// Recomputes the hash chain over the whole journal.
