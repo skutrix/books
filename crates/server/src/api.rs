@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use skutrix_books_core::bankcsv::CsvOptions;
-use skutrix_books_core::ledger::{AccountDraft, EntryDraft};
+use skutrix_books_core::ledger::{AccountDraft, EntryDraft, SplitPart};
 use skutrix_books_core::rules::RuleDraft;
 use skutrix_books_core::{AccountSubtype, Actor, CoreError, EntityType, Feed, ProposalStatus, Role, TaxBasis};
 use skutrix_books_store::{JobSettingPatch, LedgerAccount, PlatformSetup, Store, StoreError, TokenRequest, VendorDraft};
@@ -99,6 +99,7 @@ pub fn router() -> Router<App> {
         .route("/companies/{company}/bank-transactions/{id}/match-candidates", get(match_candidates))
         .route("/companies/{company}/bank-transactions/{id}/match", post(match_line))
         .route("/companies/{company}/bank-transactions/{id}/unmatch", post(unmatch_line))
+        .route("/companies/{company}/bank-transactions/{id}/split", post(split_line))
         .route("/companies/{company}/bank-transactions/{id}/exclude", post(exclude_line))
         .route("/companies/{company}/bank-transactions/{id}/restore", post(restore_line))
         .route("/companies/{company}/bank-accounts/{bank}/lines", get(bank_lines))
@@ -638,6 +639,18 @@ async fn match_line(
     Json(body): Json<MatchBody>,
 ) -> ApiResult<Value> {
     ok(store.match_bank_transaction(&actor, company, id, body.entry_id, &body.note).await?)
+}
+
+#[derive(Deserialize)]
+struct Split {
+    parts: Vec<SplitPart>,
+    #[serde(default)]
+    memo: String,
+    reason: String,
+}
+
+async fn split_line(State(store): State<App>, Extension(actor): Extension<Actor>, Path((company, id)): Path<(i64, i64)>, Json(body): Json<Split>) -> ApiResult<Value> {
+    ok(store.record_split(&actor, company, id, &body.parts, &body.memo, &body.reason).await?)
 }
 
 #[derive(Deserialize)]

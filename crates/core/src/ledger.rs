@@ -5,6 +5,7 @@ use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::money::format_cents;
 use crate::{invalid, CoreResult};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -22,6 +23,16 @@ pub struct EntryDraft {
     #[serde(default)]
     pub memo: String,
     pub lines: Vec<LineDraft>,
+}
+
+/// What part of a payment was for. The amount is a share of the payment, whichever way the money went,
+/// so it is negative only for what was taken off, such as a fee kept back from a deposit.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SplitPart {
+    pub account_id: i64,
+    pub amount_cents: i64,
+    #[serde(default)]
+    pub memo: String,
 }
 
 impl EntryDraft {
@@ -62,6 +73,30 @@ impl EntryDraft {
                 LineDraft { account_id: counter_account_id, amount_cents: -bank_amount_cents, memo: String::new() },
             ],
         }
+    }
+
+    /// The entry for a bank transaction that was for several things. The parts must add up to the payment.
+    pub fn for_split_transaction(entry_date: NaiveDate, memo: String, bank_ledger_account_id: i64, bank_amount_cents: i64, parts: &[SplitPart]) -> CoreResult<Self> {
+        if parts.len() < 2 {
+            return invalid("a split needs at least two parts; to book the whole payment to one account, categorize it");
+        }
+        if parts.iter().any(|p| p.account_id == bank_ledger_account_id) {
+            return invalid("a part cannot be booked to the bank's own ledger account");
+        }
+        if parts.iter().any(|p| p.amount_cents == 0) {
+            return invalid("each part needs an amount");
+        }
+        let payment = (bank_amount_cents as i128).abs();
+        let total: i128 = parts.iter().map(|p| p.amount_cents as i128).sum();
+        if total != payment {
+            // Beyond what cents can hold only when the amounts are nonsense, and then the figure does not matter.
+            let shown = |cents: i128| format_cents(cents.clamp(-(i64::MAX as i128), i64::MAX as i128) as i64);
+            return invalid(format!("the parts add up to {} but the payment is {}, a difference of {}", shown(total), shown(payment), shown(payment - total)));
+        }
+        let away = -bank_amount_cents.signum();
+        let mut lines = vec![LineDraft { account_id: bank_ledger_account_id, amount_cents: bank_amount_cents, memo: String::new() }];
+        lines.extend(parts.iter().map(|p| LineDraft { account_id: p.account_id, amount_cents: away * p.amount_cents, memo: p.memo.clone() }));
+        Ok(EntryDraft { entry_date, memo, lines })
     }
 }
 
@@ -179,6 +214,34 @@ mod tests {
         assert_eq!(d.lines[0].amount_cents, -2500);
         assert_eq!(d.lines[1].amount_cents, 2500);
         assert!(d.validate().is_ok());
+    }
+
+    #[test]
+    fn a_split_books_each_part_against_the_payment() {
+        let part = |account_id, amount_cents| SplitPart { account_id, amount_cents, memo: "p".into() };
+        let split = |bank, parts: &[SplitPart]| EntryDraft::for_split_transaction(date(), "x".into(), 10, bank, parts);
+        let amounts = |d: EntryDraft| d.lines.iter().map(|l| (l.account_id, l.amount_cents)).collect::<Vec<_>>();
+
+        let paid = split(-2500, &[part(20, 2000), part(30, 500)]).unwrap();
+        assert!(paid.validate().is_ok());
+        assert_eq!(amounts(paid), [(10, -2500), (20, 2000), (30, 500)]);
+        // A deposit from which a fee was kept back.
+        let received = split(9700, &[part(40, 10000), part(50, -300)]).unwrap();
+        assert!(received.validate().is_ok());
+        assert_eq!(amounts(received), [(10, 9700), (40, -10000), (50, 300)]);
+
+        for (parts, says) in [
+            (vec![part(20, 2000), part(30, 400)], "a difference of 1.00"),
+            (vec![part(20, 2000), part(30, 600)], "a difference of -1.00"),
+            (vec![part(20, -2000), part(30, -500)], "a difference of"),
+            (vec![part(20, 2500)], "at least two parts"),
+            (vec![part(20, 2500), part(30, 0)], "needs an amount"),
+            (vec![part(20, 2000), part(10, 500)], "own ledger account"),
+            (vec![part(20, i64::MAX), part(30, i64::MAX)], "add up to"),
+        ] {
+            let err = split(-2500, &parts).unwrap_err().to_string();
+            assert!(err.contains(says), "{says}: {err}");
+        }
     }
 
     #[test]

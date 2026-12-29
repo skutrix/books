@@ -1,7 +1,7 @@
 //! End-to-end tests of the storage layer against a real SQLite file.
 
 use skutrix_books_core::bankcsv::CsvOptions;
-use skutrix_books_core::ledger::{EntryDraft, LineDraft};
+use skutrix_books_core::ledger::{EntryDraft, LineDraft, SplitPart};
 use skutrix_books_core::question::{Choice, Question};
 use skutrix_books_core::rules::RuleDraft;
 use skutrix_books_core::{Actor, EntityType, ProposalStatus, Role, TaxBasis};
@@ -397,6 +397,47 @@ async fn the_owners_entry_is_linked_to_the_bank_line_it_accounts_for() {
     let draft = EntryDraft { entry_date: NaiveDate::from_ymd_opt(2026, 1, 5).unwrap(), memo: "Hosting".into(), lines: vec![line(f.hosting, 2500), line(f.checking, -2500)] };
     let page = f.store.record_journal_entry(&f.human, f.company, &draft, "r").await.unwrap();
     assert_eq!((page.bank_lines.len(), page.bank_lines[0].how.as_str()), (1, "matched"), "so it is not booked a second time");
+}
+
+#[tokio::test]
+async fn the_owner_splits_a_payment_over_several_accounts() {
+    let f = fixture().await;
+    import(&f).await;
+    let software = f.account("6010").await;
+    let fees = f.account("5000").await;
+    let part = |account_id, amount_cents| SplitPart { account_id, amount_cents, memo: String::new() };
+    let hosting = txn_id(&f, "CLOUDFLARE").await;
+    let parts = [part(f.hosting, 2000), part(software, 500)];
+
+    assert!(is_forbidden(&f.store.record_split(&f.maker, f.company, hosting, &parts, "", "r").await.unwrap_err()));
+    let err = f.store.record_split(&f.human, f.company, hosting, &parts[..1], "", "r").await.unwrap_err();
+    assert!(err.to_string().contains("at least two parts"), "{err}");
+    let err = f.store.record_split(&f.human, f.company, hosting, &[part(f.hosting, 2000), part(software, 400)], "", "r").await.unwrap_err();
+    assert!(err.to_string().contains("a difference of 1.00"), "{err}");
+    assert!(f.store.record_split(&f.human, f.company, hosting, &parts, "", " ").await.is_err(), "a reason is required");
+    assert_eq!(f.store.bank_transactions(f.company, Some("uncategorized"), 10).await.unwrap().len(), 3, "a refused split leaves the line as it was");
+
+    let page = f.store.record_split(&f.human, f.company, hosting, &parts, "", "part hosting, part software").await.unwrap();
+    assert_eq!((page.entry.memo.as_str(), page.bank_lines[0].id, page.bank_lines[0].how.as_str()), ("CLOUDFLARE INC", hosting, "booked"));
+    let err = f.store.record_split(&f.human, f.company, hosting, &parts, "", "again").await.unwrap_err();
+    assert!(matches!(err, StoreError::Conflict(_)), "{err}");
+
+    // A deposit from which a fee was kept back.
+    let deposit = txn_id(&f, "STRIPE").await;
+    f.store.record_split(&f.human, f.company, deposit, &[part(f.sales, 125_050), part(fees, -5_000)], "January sales", "Stripe kept its fee").await.unwrap();
+    let rows = f.store.trial_balance(f.company, None).await.unwrap();
+    let balance = |id: i64| rows.iter().find(|r| r.account_id == id).unwrap().balance_cents;
+    assert_eq!((balance(f.checking), balance(f.hosting), balance(software), balance(f.sales), balance(fees)), (117_550, 2_000, 500, -125_050, 5_000));
+
+    // Neither a line that is kept out of the books nor one from a locked period is booked.
+    let google = txn_id(&f, "GOOGLE").await;
+    let parts = [part(f.hosting, 30_000), part(software, 1_010)];
+    f.store.exclude_bank_transaction(&f.human, f.company, google, Some("not ours")).await.unwrap();
+    assert!(f.store.record_split(&f.human, f.company, google, &parts, "", "r").await.unwrap_err().to_string().contains("excluded"));
+    f.store.exclude_bank_transaction(&f.human, f.company, google, None).await.unwrap();
+    f.store.lock_period(&f.human, f.company, NaiveDate::from_ymd_opt(2026, 1, 31).unwrap()).await.unwrap();
+    assert!(f.store.record_split(&f.human, f.company, google, &parts, "", "r").await.unwrap_err().to_string().contains("locked through 2026-01-31"));
+    assert_eq!(f.store.bank_transactions(f.company, Some("uncategorized"), 10).await.unwrap().len(), 1);
 }
 
 #[tokio::test]

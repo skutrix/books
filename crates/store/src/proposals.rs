@@ -1,7 +1,7 @@
 //! The propose → review → post workflow. Nothing reaches the ledger or the
 //! rule set except by a proposal being approved here.
 
-use skutrix_books_core::ledger::{AccountDraft, BatchDraft, EntryDraft, LineDraft};
+use skutrix_books_core::ledger::{AccountDraft, BatchDraft, EntryDraft, LineDraft, SplitPart};
 use skutrix_books_core::policy::{allowed, ensure, ensure_can_review, rejection_outcome, Action, Proposer};
 use skutrix_books_core::question::{Choice, Question};
 use skutrix_books_core::rules::RuleDraft;
@@ -384,6 +384,13 @@ pub(crate) async fn ensure_reversible(conn: &mut SqliteConnection, company_id: i
     Ok(())
 }
 
+struct LineToBook {
+    date: NaiveDate,
+    amount_cents: i64,
+    description: String,
+    ledger_account_id: i64,
+}
+
 struct Loaded {
     company_id: i64,
     kind: ProposalKind,
@@ -460,6 +467,26 @@ impl Store {
         self.propose(actor, company_id, ProposalKind::JournalEntry, payload, rationale, bank_transaction_id).await
     }
 
+    /// What an entry for a bank line is made from. Refused for a line the owner keeps out of the books.
+    async fn line_to_book(&self, company_id: i64, bank_transaction_id: i64) -> StoreResult<LineToBook> {
+        let row: Option<(i64, String, i64, String, i64)> = sqlx::query_as(
+            "SELECT t.company_id, t.posted_date, t.amount_cents, t.description, b.ledger_account_id
+             FROM bank_transactions t JOIN bank_accounts b ON b.id = t.bank_account_id WHERE t.id = ?1",
+        )
+        .bind(bank_transaction_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some((_, date, amount_cents, description, ledger_account_id)) = row.filter(|(owner, ..)| *owner == company_id) else {
+            return not_found(format!("bank transaction {bank_transaction_id}"));
+        };
+        let excluded: Option<i64> = sqlx::query_scalar("SELECT 1 FROM bank_exclusions WHERE bank_transaction_id = ?1").bind(bank_transaction_id).fetch_optional(&self.pool).await?;
+        if excluded.is_some() {
+            return bad("the owner has excluded this line from the books; it is not to be categorized");
+        }
+        let date = NaiveDate::parse_from_str(&date, "%Y-%m-%d").map_err(|e| CoreError::Invalid(format!("stored date: {e}")))?;
+        Ok(LineToBook { date, amount_cents, description, ledger_account_id })
+    }
+
     /// Proposes the two-line entry that books a bank transaction against `account_id`.
     pub async fn propose_categorization(
         &self,
@@ -470,29 +497,12 @@ impl Store {
         memo: Option<&str>,
         rationale: &str,
     ) -> StoreResult<ProposalDetail> {
-        let row: Option<(i64, String, i64, String, i64)> = sqlx::query_as(
-            "SELECT t.company_id, t.posted_date, t.amount_cents, t.description, b.ledger_account_id
-             FROM bank_transactions t JOIN bank_accounts b ON b.id = t.bank_account_id WHERE t.id = ?1",
-        )
-        .bind(bank_transaction_id)
-        .fetch_optional(&self.pool)
-        .await?;
-        let Some((owner, date, amount, description, ledger_account)) = row else {
-            return not_found(format!("bank transaction {bank_transaction_id}"));
-        };
-        if owner != company_id {
-            return not_found(format!("bank transaction {bank_transaction_id}"));
-        }
-        if account_id == ledger_account {
+        let line = self.line_to_book(company_id, bank_transaction_id).await?;
+        if account_id == line.ledger_account_id {
             return bad("the category account cannot be the bank's own ledger account");
         }
-        let excluded: Option<i64> = sqlx::query_scalar("SELECT 1 FROM bank_exclusions WHERE bank_transaction_id = ?1").bind(bank_transaction_id).fetch_optional(&self.pool).await?;
-        if excluded.is_some() {
-            return bad("the owner has excluded this line from the books; it is not to be categorized");
-        }
-        let date = NaiveDate::parse_from_str(&date, "%Y-%m-%d").map_err(|e| CoreError::Invalid(format!("stored date: {e}")))?;
-        let memo = memo.map(str::trim).filter(|m| !m.is_empty()).map(String::from).unwrap_or(description);
-        let draft = EntryDraft::for_bank_transaction(date, memo, ledger_account, account_id, amount);
+        let memo = memo.map(str::trim).filter(|m| !m.is_empty()).map(String::from).unwrap_or(line.description);
+        let draft = EntryDraft::for_bank_transaction(line.date, memo, line.ledger_account_id, account_id, line.amount_cents);
         self.propose_journal_entry(actor, company_id, &draft, rationale, Some(bank_transaction_id)).await
     }
 
@@ -586,9 +596,23 @@ impl Store {
         self.proposal(id).await
     }
 
-    /// Posts an entry the owner made. The proposal that keeps the reason is written and approved in the same
-    /// transaction, so an entry that cannot be posted leaves nothing behind for someone to review.
+    /// Posts an entry the owner made.
     pub async fn record_journal_entry(&self, actor: &Actor, company_id: i64, draft: &EntryDraft, reason: &str) -> StoreResult<EntryPage> {
+        self.record_own_entry(actor, company_id, draft, reason, None).await
+    }
+
+    /// Posts a bank line that the owner divided over several accounts.
+    pub async fn record_split(&self, actor: &Actor, company_id: i64, bank_transaction_id: i64, parts: &[SplitPart], memo: &str, reason: &str) -> StoreResult<EntryPage> {
+        ensure(actor, Action::Administer)?;
+        let line = self.line_to_book(company_id, bank_transaction_id).await?;
+        let memo = Some(memo.trim()).filter(|m| !m.is_empty()).map_or(line.description, String::from);
+        let draft = EntryDraft::for_split_transaction(line.date, memo, line.ledger_account_id, line.amount_cents, parts)?;
+        self.record_own_entry(actor, company_id, &draft, reason, Some(bank_transaction_id)).await
+    }
+
+    /// The proposal that keeps the reason is written and approved in the same transaction, so an entry that
+    /// cannot be posted leaves nothing behind for someone to review.
+    async fn record_own_entry(&self, actor: &Actor, company_id: i64, draft: &EntryDraft, reason: &str, bank_transaction_id: Option<i64>) -> StoreResult<EntryPage> {
         ensure(actor, Action::Administer)?;
         let reason = reason.trim();
         if reason.is_empty() {
@@ -600,13 +624,14 @@ impl Store {
             // Read under the lock, so that the period cannot be closed in between.
             if let Some(through) = self.company(company_id).await?.locked_through {
                 if draft.entry_date.format("%Y-%m-%d").to_string() <= through {
-                    return bad(format!("the books are locked through {through}, so nothing can be posted on {}; choose a later date", draft.entry_date));
+                    let instead = if bank_transaction_id.is_some() { "; this bank line is from a closed period" } else { "; choose a later date" };
+                    return bad(format!("the books are locked through {through}, so nothing can be posted on {}{instead}", draft.entry_date));
                 }
             }
             let mut tx = self.begin_write().await?;
-            validate_payload(&mut tx, company_id, ProposalKind::JournalEntry, &payload, None).await?;
-            let id = insert_proposal(&mut tx, company_id, ProposalKind::JournalEntry, &payload, reason, None, None, actor.token_id).await?;
-            let entry_id = post_entry(&mut tx, company_id, draft, Some(id), None, actor.token_id).await?;
+            validate_payload(&mut tx, company_id, ProposalKind::JournalEntry, &payload, bank_transaction_id).await?;
+            let id = insert_proposal(&mut tx, company_id, ProposalKind::JournalEntry, &payload, reason, bank_transaction_id, None, actor.token_id).await?;
+            let entry_id = post_entry(&mut tx, company_id, draft, Some(id), bank_transaction_id, actor.token_id).await?;
             mark_posted(&mut tx, id, actor.token_id, "Entered and approved by the owner", Some(entry_id), None).await?;
             // The new entry may be the other side of a line already imported.
             crate::reconcile::auto_match_company(&mut tx, company_id).await?;

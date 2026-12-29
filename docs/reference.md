@@ -131,6 +131,8 @@ The owner can write an entry on the Journal page, with "New entry", for what no 
 
 If an imported bank line of the same amount and about the same date is still open, and nothing else fits, the entry is linked to it as usual, so it is not booked twice. Assistants cannot post entries this way. They propose them (`propose_journal_entry`), and another session reviews them.
 
+A payment that was for several things is divided under Transactions, with "Split": each part gets an account and an amount, and the parts must add up to the payment. What was taken off, such as a fee kept back from a deposit, gets a minus. It is one entry, dated as the bank line, posted and refused by the same rules.
+
 ## Reconciling to statements
 
 Every statement that has been read is tracked and compared with the books again whenever they are looked at (`list_statement_reconciliations`, the Reconcile tab under Transactions, and "Statements that do not reconcile" on the Review page). The comparison is made by fixed rules:

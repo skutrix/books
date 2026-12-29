@@ -278,7 +278,7 @@ async fn import_propose_review_post_across_api_and_mcp() {
 }
 
 #[tokio::test]
-async fn only_the_owner_posts_an_entry_directly() {
+async fn only_the_owner_posts_an_entry_or_a_split_directly() {
     let h = Harness::new().await;
     let ui = h.running.ui_token.clone();
     let (_, company) = h.api(&ui, "POST", "/companies", Some(json!({ "name": "Acme Inc", "entity_type": "c_corp", "tax_basis": "cash" }))).await;
@@ -298,6 +298,20 @@ async fn only_the_owner_posts_an_entry_directly() {
     assert_eq!((status, &page["entry"]["seq"]), (StatusCode::OK, &json!(1)), "{page}");
     let (_, listed) = h.api(&ui, "GET", &journal, None).await;
     assert_eq!(listed["all_entries"], 1, "{listed}");
+
+    // A payment is split the same way: the parts have to add up, and only the owner posts it.
+    let (_, bank) = h.api(&ui, "POST", &format!("{base}/bank-accounts"), Some(json!({ "name": "Checking", "ledger_account_id": account("1000") }))).await;
+    h.api(&ui, "POST", &format!("{base}/bank-accounts/{}/import", bank["id"]), Some(json!({ "filename": "jan.csv", "csv_text": CSV }))).await;
+    let (_, lines) = h.api(&ui, "GET", &format!("{base}/bank-transactions"), None).await;
+    let line = lines.as_array().unwrap().iter().find(|t| t["amount_cents"] == -2500).unwrap();
+    let split = format!("{base}/bank-transactions/{}/split", line["id"]);
+    let parts = |second: i64| json!({ "reason": "part software", "parts": [{ "account_id": account("6000"), "amount_cents": 2000 }, { "account_id": account("6010"), "amount_cents": second }] });
+    let (status, refused) = h.api(&h.token("maker", "maker").await, "POST", &split, Some(parts(500))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{refused}");
+    let (status, refused) = h.api(&ui, "POST", &split, Some(parts(400))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+    let (status, page) = h.api(&ui, "POST", &split, Some(parts(500))).await;
+    assert_eq!((status, page["entry"]["lines"].as_array().map(Vec::len)), (StatusCode::OK, Some(3)), "{page}");
 }
 
 /// Imports three lines and handles them with one categorize_bank_transactions call.
