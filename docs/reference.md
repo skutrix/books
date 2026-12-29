@@ -174,13 +174,30 @@ The Invoices page holds customers, products with prices, sales tax rates, and th
 - **Assistants** can add and change customers, products and prices, write drafts, and open these pages in the app. Tax rates, the invoice settings, issuing, voiding, credit notes and recorded payments are the owner's. A customer's tax number is not shown to them.
 - **The PDF** is drawn by the app (`crates/server/src/invoicepdf.rs`) with the logo, address, color, payment instructions and small print of the invoice settings, and saved with "Save as PDF". It is kept when the invoice is issued, so every later copy is the same file. The font covers Latin, Greek and Cyrillic; an invoice with other letters is not issued, and the message names the character.
 - **When it counts as income** follows the company's tax basis at the time it is issued. On the cash basis nothing is booked until it is paid; then the payment is divided over the lines' income accounts and sales tax. On the accrual basis it is booked on its date against "Accounts Receivable", and a payment settles that. Sales tax is a liability either way, never income.
-- **Sales tax** is added up for each rate over the whole invoice and rounded once. The owner enters the rates. The app does not know which rate applies where.
+- **Sales tax** is added up for each rate over the whole invoice and rounded once. The owner enters the rates, or looks one up by the customer's address (see below). The app does not know whether what is sold is taxed.
 - **Payments.** A deposit whose bank text holds an invoice's number, or its customer's name, pays that invoice by itself when the amount is exactly what is owed and no other invoice fits. A deposit that names a customer or an invoice but does not fit is left for someone to look at, and no rule books it. The same amount alone is never enough: the invoice shows such a deposit, the bank line has "Pays an invoice", and an assistant can propose it. Checks and cash are entered on the invoice, and the bank's line is linked when it comes.
 - **Too much paid** becomes the customer's credit, a liability. It can pay another invoice or go back to the customer.
 - **Credit notes** take something off, line by line, with the tax that belongs to it. What was already paid for it becomes the customer's credit.
 - **Correcting a payment** moves it to other invoices or to another account. One that is not from the bank can be taken off. The entries an invoice rests on cannot be reversed in the journal, because the two would no longer agree.
 - **Owed to you** lists what each customer owes by how late it is and, on the accrual basis, says when the ledger's account differs from the unpaid invoices.
 - An invoice is not sent by the app, and has no payment link. The company's own invoice PDFs are turned away as documents, so they are not taken for bills.
+
+### Sales tax sources
+
+Under "Products and taxes" the owner adds the states they collect sales tax in and chooses who provides each state's rates. Nothing is looked up, and nothing is sent, for a state that is not there. A new invoice then offers "Look up the rate" for customers in those states. The answer is a suggestion: "Use on every line" adds it to the company's tax rates and puts it on the lines, where it can be changed. An assistant can look a rate up with `look_up_sales_tax`, and only the owner can add it.
+
+| Source | States | What leaves the computer |
+|---|---|---|
+| The state's published files | The 24 states of the [Streamlined Sales Tax Agreement](https://www.streamlinedsalestax.org/quick-links/r-b-files): AR, GA, IA, IN, KS, KY, MI, MN, NC, ND, NE, NJ, NV, OH, OK, RI, SD, TN, UT, VT, WA, WI, WV, WY | Nothing about the customer. The state's files are downloaded to `sales-tax` in the books folder and read there. |
+| [California's rate service](https://services.maps.cdtfa.ca.gov/) | CA | The street, city and ZIP code, for each look-up |
+| [Washington's address look-up](https://dor.wa.gov/wa-sales-tax-rate-lookup-url-interface) | WA | The street, city and ZIP code, for each look-up |
+
+- The customer's address has to end with the city, state and ZIP code. The files are searched by street address, then by ZIP code with its four further digits, then by ZIP code. A ZIP code that has several rates is not enough, and the app asks for the four digits. When they are there and the files do not list them, the answer is the lowest rate of the ZIP code, as the states' own rule says, with a note.
+- Files give the rate on the invoice's date. The two services know only the current quarter, and an invoice dated in another one is refused.
+- In Ohio, Tennessee and Utah a company in the same state gets the rate at its own address, from the invoice settings, because those states usually go by the seller for sales within the state. The answer says so.
+- When a source gives no rate, or more than one, the app says so and does not choose.
+
+To add a source, implement `TaxProvider` in `crates/server/src/salestax/` and list it in `salestax::standard`. It says which states it covers and what it is sent, and the settings, the invoice and the assistants' tool offer it. The functions that read what a source answers are in `crates/core/src/salestax.rs`.
 
 ## Agent jobs
 

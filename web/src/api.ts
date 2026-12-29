@@ -789,6 +789,28 @@ export type Product = { id: number; name: string; description: string; unit_pric
 /** `rate_ppm` is in parts per million: 88750 is 8.875%. */
 export type TaxRate = { id: number; name: string; rate_ppm: number; is_active: boolean }
 
+/** Where sales tax rates can be looked up, and what the owner chose for each state. */
+export type SalesTaxSetup = {
+  providers: { id: string; name: string; states: string[]; about: string; website: string }[]
+  /** The states at least one of them covers. */
+  states: { code: string; name: string }[]
+  chosen: { state: string; provider: string }[]
+}
+
+/** Whether a customer's rate can be looked up. All null when the owner chose no source for their state. */
+export type SalesTaxOffer = { source: string | null; state: string | null; problem: string | null }
+
+export type TaxAnswer = {
+  name: string
+  source: string
+  rate_ppm: number
+  matched: 'address' | 'zip_plus4' | 'zip'
+  parts: { name: string; rate_ppm: number }[]
+  /** What to check, in words for the owner. */
+  notes: string[]
+  tax_rate_id: number | null
+}
+
 export type InvoiceSettings = {
   name: string
   address: string

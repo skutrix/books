@@ -16,6 +16,7 @@ pub mod policy;
 pub mod question;
 pub mod reports;
 pub mod rules;
+pub mod salestax;
 pub mod docfacts;
 pub mod doctext;
 pub mod filing;

@@ -106,6 +106,7 @@ async fn a_mailbox_is_read_for_documents_without_changing_it() {
         secrets: Some(secrets.clone()),
         connectors: None,
         vendor_feeds: None,
+        tax_providers: None,
         mail: Some(Arc::new(Imap::plain_for_tests())),
         clis: None,
         shell: None,

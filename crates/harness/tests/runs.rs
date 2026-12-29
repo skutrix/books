@@ -37,7 +37,7 @@ fn fake(mode: &str, copy_config_to: &std::path::Path) -> CliSpec {
 impl World {
     async fn new(timeout: Option<Duration>) -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let config = Config { data_dir: dir.path().join("data"), addr: SocketAddr::from(([127, 0, 0, 1], 0)), web_dir: None, run_harness: false, secrets: None, connectors: None, vendor_feeds: None, mail: None, clis: None, shell: None, releases: None };
+        let config = Config { data_dir: dir.path().join("data"), addr: SocketAddr::from(([127, 0, 0, 1], 0)), web_dir: None, run_harness: false, secrets: None, connectors: None, vendor_feeds: None, tax_providers: None, mail: None, clis: None, shell: None, releases: None };
         let running = start(config).await.unwrap();
         let store = running.store.clone();
         let owner = store.authenticate(&running.ui_token).await.unwrap().unwrap();

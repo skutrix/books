@@ -7,6 +7,7 @@ import { day, percent, plainAmount, plainQuantity, toCents, today, toQuantity } 
 import { CustomerForm, CustomerPicker, useAccounts, useCustomers, useProducts, useSettled, useTaxRates } from '../invoicing'
 import { useRefresh } from '../refresh'
 import { go, goBack } from '../router'
+import { TaxLookUp } from '../salestax'
 import { Button, ErrorNote, Field, IconButton, Input, Loading, PageTitle, Section, Textarea } from '../ui'
 import { TaxSelect } from './Invoices'
 
@@ -62,9 +63,13 @@ function Editor({ company, id, source, customer: first, customers, products, tax
         ? { product_id: product.id, description: product.description || product.name, price: plainAmount(product.unit_price_cents), account_id: product.account_id, tax_rate_id: customer?.tax_exempt ? null : product.tax_rate_id }
         : { product_id: null },
     )
+  // The rate that was looked up for this customer. It says nothing about the next one.
+  const [lookedUp, setLookedUp] = useState<number | null>(null)
   const chooseCustomer = (chosen: Customer) => {
     setCustomerId(chosen.id)
     if (chosen.tax_exempt) setLines(lines.map((l) => ({ ...l, tax_rate_id: null })))
+    else if (chosen.id !== customerId && lookedUp !== null) setLines(lines.map((l) => (l.tax_rate_id === lookedUp ? { ...l, tax_rate_id: null } : l)))
+    if (chosen.id !== customerId) setLookedUp(null)
   }
   // A line that was only added is not in the way.
   const used = lines.filter((l) => l.product_id !== null || l.description.trim() !== '' || l.price.trim() !== '')
@@ -129,6 +134,17 @@ function Editor({ company, id, source, customer: first, customers, products, tax
             <Input type="date" value={due} min={issued} onChange={(e) => setDue(e.target.value)} />
           </Field>
         </div>
+        {customerId !== null && (
+          <TaxLookUp
+            company={company}
+            customer={customerId}
+            day={issued}
+            onUse={(tax_rate_id) => {
+              setLookedUp(tax_rate_id)
+              setLines((now) => now.map((l) => ({ ...l, tax_rate_id })))
+            }}
+          />
+        )}
         <Section
           title="Lines"
           action={

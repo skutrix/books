@@ -7,6 +7,7 @@ import { count, percent, plainAmount, toCents, toPpm } from '../format'
 import { CreditPanel, CustomerForm, InvoiceTable, PaymentPanel, Payments, RefundPanel, useAccounts, useCustomers, useInvoices, useProducts, useTaxRates } from '../invoicing'
 import { useRefresh } from '../refresh'
 import { go, goBack, useKept } from '../router'
+import { TaxSources } from '../salestax'
 import { Badge, Button, Empty, ErrorNote, Facts, Field, FilterBar, IconButton, Input, Loading, Menu, Notice, PageTitle, Row, Section, Segmented, Select, SidePanel, Switch, Table, Tabs, Td, Textarea, Th, Two } from '../ui'
 
 const VIEWS = [
@@ -367,7 +368,7 @@ function TaxForm({ company, tax: t, close }: { company: Company; tax?: TaxRate; 
         <Field label="Name" hint="As it should stand on the invoice.">
           <Input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="State sales tax" autoFocus={!t} />
         </Field>
-        <Field label="Rate" hint={t ? 'A rate does not change, because invoices use it. When the tax changes, add a new one and stop offering this one.' : 'Ask your state or accountant which rate applies to what you sell.'}>
+        <Field label="Rate" hint={t ? 'A rate does not change, because invoices use it. When the tax changes, add a new one and stop offering this one.' : 'Ask your state or accountant which rate applies to what you sell. In many states an invoice can also look it up.'}>
           <Input className="num" inputMode="decimal" value={form.rate} disabled={t !== undefined} onChange={(e) => setForm({ ...form, rate: e.target.value })} placeholder="8.875%" />
         </Field>
         {t && (
@@ -467,6 +468,7 @@ function ProductsAndTaxes({ company }: { company: Company }) {
           </Table>
         )}
       </Section>
+      <TaxSources company={company} />
     </div>
   )
 }

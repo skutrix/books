@@ -2730,3 +2730,27 @@ async fn two_customers_cannot_share_a_name() {
         assert!(matches!(b.f.store.add_customer(&b.f.maker, b.f.company, &draft).await, Err(StoreError::Conflict(_))), "{}", names.0);
     }
 }
+
+#[tokio::test]
+async fn only_the_owner_chooses_a_sales_tax_source_and_keeps_a_rate_that_was_found() {
+    let f = fixture().await;
+    let (s, c) = (&f.store, f.company);
+    assert!(is_forbidden(&s.set_sales_tax_source(&f.maker, c, "CA", Some("example")).await.unwrap_err()));
+    for state in ["ZZ", "ca", ""] {
+        assert!(s.set_sales_tax_source(&f.human, c, state, Some("example")).await.is_err(), "{state:?}");
+    }
+    s.set_sales_tax_source(&f.human, c, "CA", Some("example")).await.unwrap();
+    s.set_sales_tax_source(&f.human, c, "CA", Some("other")).await.unwrap();
+    assert_eq!(s.sales_tax_sources(c).await.unwrap(), [crate::SalesTaxSource { state: "CA".into(), provider: "other".into() }]);
+    s.set_sales_tax_source(&f.human, c, "CA", None).await.unwrap();
+    assert!(s.sales_tax_sources(c).await.unwrap().is_empty());
+
+    let name = "Springfield, CA sales tax";
+    let kept = s.keep_found_rate(&f.human, c, name, 87_500).await.unwrap();
+    assert!(is_forbidden(&s.keep_found_rate(&f.maker, c, name, 87_500).await.unwrap_err()), "not even one that is there");
+    // One the owner stopped offering is not suggested, and comes back when they use it again.
+    s.save_tax_rate(&f.human, c, Some(kept.id), &TaxRateDraft { name: name.into(), rate_ppm: 87_500, is_active: Some(false) }).await.unwrap();
+    assert!(s.tax_rate_found(c, name, 87_500).await.unwrap().is_none());
+    let again = s.keep_found_rate(&f.human, c, name, 87_500).await.unwrap();
+    assert!(again.id == kept.id && again.is_active);
+}

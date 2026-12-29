@@ -89,7 +89,7 @@ impl World {
 
     async fn with(shell: Option<Arc<dyn Shell>>) -> Arc<Self> {
         let dir = tempfile::tempdir().unwrap();
-        let config = Config { data_dir: dir.path().to_path_buf(), addr: SocketAddr::from(([127, 0, 0, 1], 0)), web_dir: None, run_harness: false, secrets: None, connectors: None, vendor_feeds: None, mail: None, clis: None, shell, releases: None };
+        let config = Config { data_dir: dir.path().to_path_buf(), addr: SocketAddr::from(([127, 0, 0, 1], 0)), web_dir: None, run_harness: false, secrets: None, connectors: None, vendor_feeds: None, tax_providers: None, mail: None, clis: None, shell, releases: None };
         let running = start(config).await.unwrap();
         let owner = running.store.authenticate(&running.ui_token).await.unwrap().unwrap();
         let company = running.store.create_company(&owner, "Acme Inc", EntityType::CCorp, TaxBasis::Cash).await.unwrap().id;

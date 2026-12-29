@@ -15,6 +15,7 @@ pub mod mail;
 pub mod mailboxes;
 pub mod mcp;
 pub mod port;
+pub mod salestax;
 pub mod secrets;
 pub mod updates;
 pub mod vendorfeeds;
@@ -50,6 +51,8 @@ pub struct Config {
     pub connectors: Option<Vec<Arc<dyn connectors::ApiConnector>>>,
     /// The vendors that can be connected. `None` is the standard set.
     pub vendor_feeds: Option<Vec<Arc<dyn vendorfeeds::DocumentConnector>>>,
+    /// Who sales tax rates can be looked up with. `None` is the standard set.
+    pub tax_providers: Option<Vec<Arc<dyn salestax::TaxProvider>>>,
     /// How mailboxes are read. `None` is IMAP over TLS.
     pub mail: Option<Arc<dyn mail::MailReader>>,
     /// The agent CLIs for jobs and the chat. `None` is the standard set.
@@ -130,22 +133,23 @@ async fn authenticate(State(store): State<Arc<Store>>, mut request: Request, nex
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn router(store: Arc<Store>, live: live::Live, chat: assistants::AppChat, connections: connectors::Connections, mailboxes: mailboxes::Mailboxes, vendors: vendorfeeds::VendorFeeds, folder: folder::Folder, updates: updates::Updates, web_dir: Option<PathBuf>, instance: String) -> Router {
+pub fn router(store: Arc<Store>, live: live::Live, chat: assistants::AppChat, connections: connectors::Connections, mailboxes: mailboxes::Mailboxes, vendors: vendorfeeds::VendorFeeds, taxes: salestax::SalesTaxes, folder: folder::Folder, updates: updates::Updates, web_dir: Option<PathBuf>, instance: String) -> Router {
     let mcp_live = live.clone();
     let mcp_mailboxes = mailboxes.clone();
     let mcp_vendors = vendors.clone();
+    let mcp_taxes = taxes.clone();
     let mcp_store = store.clone();
     let mcp_connections = connections.clone();
     // Stateless: every request carries its own token, so no session can outlive a credential.
     let mcp_config = StreamableHttpServerConfig::default().with_legacy_session_mode(false).with_json_response(true);
     let mcp_service = StreamableHttpService::new(
-        move || Ok(mcp::BooksMcp { store: mcp_store.clone(), connections: mcp_connections.clone(), mailboxes: mcp_mailboxes.clone(), vendors: mcp_vendors.clone(), live: mcp_live.clone() }),
+        move || Ok(mcp::BooksMcp { store: mcp_store.clone(), connections: mcp_connections.clone(), mailboxes: mcp_mailboxes.clone(), vendors: mcp_vendors.clone(), taxes: mcp_taxes.clone(), live: mcp_live.clone() }),
         Arc::new(LocalSessionManager::default()),
         mcp_config,
     );
 
     let protected = Router::new()
-        .nest("/api", api::router().merge(assistants::router()).merge(invoicing::router()).with_state(store.clone()).layer(axum::Extension(connections)).layer(axum::Extension(mailboxes)).layer(axum::Extension(vendors)).layer(axum::Extension(folder)).layer(axum::Extension(updates)).layer(axum::Extension(live)).layer(axum::Extension(chat)))
+        .nest("/api", api::router().merge(assistants::router()).merge(invoicing::router()).merge(salestax::router()).with_state(store.clone()).layer(axum::Extension(connections)).layer(axum::Extension(mailboxes)).layer(axum::Extension(vendors)).layer(axum::Extension(taxes)).layer(axum::Extension(folder)).layer(axum::Extension(updates)).layer(axum::Extension(live)).layer(axum::Extension(chat)))
         .nest_service("/mcp", mcp_service)
         .layer(middleware::from_fn_with_state(store, authenticate));
 
@@ -172,6 +176,7 @@ pub async fn start(config: Config) -> anyhow::Result<Running> {
     let vendors = vendorfeeds::VendorFeeds::new(secrets.clone(), config.vendor_feeds.unwrap_or_else(vendorfeeds::standard));
     let connections = connectors::Connections::new(secrets, config.connectors.unwrap_or_else(connectors::standard));
     let dir = std::path::absolute(&config.data_dir).unwrap_or_else(|_| config.data_dir.clone());
+    let taxes = salestax::SalesTaxes::new(config.tax_providers.unwrap_or_else(|| salestax::standard(&dir)));
     let backup = backup::Backup::new(dir.clone());
     let updates = updates::Updates::new(&dir, config.releases);
     let desktop = config.shell.is_some();
@@ -186,7 +191,7 @@ pub async fn start(config: Config) -> anyhow::Result<Running> {
     let folder = folder::Folder { dir, port: addr.port(), shell: config.shell, backup: backup.clone(), last_export: Default::default() };
     // A new name each time, so that the bridge knows the server with its books from any other. It says nothing about them.
     let instance = hex::encode(rand::random::<[u8; 8]>());
-    let app = router(store.clone(), live, chat.clone(), connections.clone(), mailboxes.clone(), vendors.clone(), folder, updates.clone(), config.web_dir, instance.clone());
+    let app = router(store.clone(), live, chat.clone(), connections.clone(), mailboxes.clone(), vendors.clone(), taxes, folder, updates.clone(), config.web_dir, instance.clone());
     let task = tokio::spawn(async move {
         if let Err(err) = axum::serve(listener, app).await {
             tracing::error!(error = %err, "server stopped");
