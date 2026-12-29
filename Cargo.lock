@@ -5083,6 +5083,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.11.3",
+ "skrifa",
  "skutrix-books-core",
  "skutrix-books-harness",
  "skutrix-books-store",
@@ -5093,7 +5094,6 @@ dependencies = [
  "tower-http 0.7.1",
  "tracing",
  "tracing-subscriber",
- "ttf-parser",
  "zip",
 ]
 

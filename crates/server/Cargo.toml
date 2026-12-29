@@ -39,7 +39,7 @@ rust_xlsxwriter = "0.107.0"
 tempfile = "3.27.0"
 tokio-util = { version = "0.7.20", features = ["io"] }
 zip = { version = "9.10.0", default-features = false, features = ["deflate"] }
-ttf-parser = "0.25"
+skrifa = "0.42.1"
 
 [dev-dependencies]
 flate2 = "1"

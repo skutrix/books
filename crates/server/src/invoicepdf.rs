@@ -17,6 +17,10 @@ use krilla::page::PageSettings;
 use krilla::paint::{Fill, Stroke};
 use krilla::text::{Font, GlyphId, KrillaGlyph};
 use krilla::Document;
+use skrifa::charmap::Charmap;
+use skrifa::instance::{LocationRef, Size as FontSize};
+use skrifa::metrics::GlyphMetrics;
+use skrifa::{FontRef, MetadataProvider};
 
 /// US Letter, in points.
 const WIDTH: f32 = 612.0;
@@ -38,22 +42,24 @@ const RULE: Rgb = (212, 220, 216);
 
 struct Face {
     font: Font,
-    face: ttf_parser::Face<'static>,
+    letters: Charmap<'static>,
+    widths: GlyphMetrics<'static>,
 }
 
 impl Face {
     fn load(bytes: &'static [u8]) -> Face {
         // The files are part of the program, and the tests draw with both.
-        Face { font: Font::new(bytes.into(), 0).expect("the font is complete"), face: ttf_parser::Face::parse(bytes, 0).expect("the font is complete") }
+        let face = FontRef::new(bytes).expect("the font is complete");
+        // At size one, widths come as parts of the font size.
+        Face { font: Font::new(bytes.into(), 0).expect("the font is complete"), letters: face.charmap(), widths: face.glyph_metrics(FontSize::new(1.0), LocationRef::default()) }
     }
 
     fn glyphs(&self, text: &str) -> Vec<KrillaGlyph> {
-        let em = f32::from(self.face.units_per_em());
         text.char_indices()
             .map(|(at, c)| {
-                let glyph = self.face.glyph_index(c).unwrap_or_default();
-                let advance = f32::from(self.face.glyph_hor_advance(glyph).unwrap_or_default()) / em;
-                KrillaGlyph::new(GlyphId::new(glyph.0.into()), advance, 0.0, 0.0, 0.0, at..at + c.len_utf8(), None)
+                let glyph = self.letters.map(c).unwrap_or_default();
+                let advance = self.widths.advance_width(glyph).unwrap_or_default();
+                KrillaGlyph::new(GlyphId::new(glyph.to_u32()), advance, 0.0, 0.0, 0.0, at..at + c.len_utf8(), None)
             })
             .collect()
     }
@@ -192,7 +198,7 @@ fn ensure_printable(paper: &Paper) -> CoreResult<()> {
 
 /// Whether the PDF can show a text, asked before it becomes permanent.
 pub fn check_text(place: &str, text: &str) -> CoreResult<()> {
-    match text.chars().find(|c| !c.is_whitespace() && (c.is_control() || BOLD.face.glyph_index(*c).is_none() || REGULAR.face.glyph_index(*c).is_none())) {
+    match text.chars().find(|c| !c.is_whitespace() && (c.is_control() || BOLD.letters.map(*c).is_none() || REGULAR.letters.map(*c).is_none())) {
         Some(c) => invalid(format!("the PDF cannot show the character \"{c}\" in {place}; write it with Latin, Greek or Cyrillic letters")),
         None => Ok(()),
     }
