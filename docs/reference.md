@@ -138,9 +138,10 @@ A payment that was for several things is divided under Transactions, with "Split
 Books that take over from other software, or from none, start with what each account stood at. The owner enters that once on the Accounts page, under "Opening balances": the day, an amount for each account as it is usually shown, and where the figures come from. It becomes one entry.
 
 - When the amounts do not balance, the page says by how much. The difference is booked only when the owner names the equity account it belongs to.
-- The day has to be before every entry and bank line in the books, since those would count twice. Income and expenses are entered only when the books take over partway through a year.
+- The day has to be before every other entry and bank line in the books, since the balances of a day include what happened until then. Income and expenses are entered only when the books take over partway through a year.
+- Older history can still be brought in afterwards. If it reaches back to the day of the balances or before, both count, and Home and the page say so until the owner moves the balances to the day before the history starts, or removes them because the history is complete.
 - Reconciling counts these balances as money the bank had on that day, so an account can be reconciled from its first imported statement on. This holds only for opening balances set on this page: an entry that an assistant proposed for the purpose does not count as one.
-- A mistake is corrected on the entry's page. Once the entry is reversed, opening balances can be set again.
+- Later the same page corrects the balances or their day. It is a correction like any other: the entry is reversed and a new one posted in its place, with the reason. "Remove" reverses it. Once their day is in a locked period, the balances stay as they are, and an adjusting entry on a later day puts them right.
 
 ## Reconciling to statements
 

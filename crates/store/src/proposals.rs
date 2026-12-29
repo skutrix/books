@@ -646,7 +646,7 @@ impl Store {
             }
             let mut tx = self.begin_write().await?;
             if kind == OwnEntryKind::Opening {
-                crate::opening::ensure_nothing_before(&mut tx, company_id, draft.entry_date).await?;
+                crate::opening::ensure_can_open(&mut tx, company_id, draft.entry_date).await?;
             }
             validate_payload(&mut tx, company_id, ProposalKind::JournalEntry, &payload, bank_transaction_id).await?;
             let id = insert_proposal(&mut tx, company_id, ProposalKind::JournalEntry, &payload, reason, bank_transaction_id, None, actor.token_id).await?;

@@ -331,7 +331,7 @@ async fn the_owner_sets_opening_balances_over_the_api() {
     let (status, page) = h.api(&ui, "POST", &path, Some(body(account("3000")))).await;
     assert_eq!(status, StatusCode::OK, "{page}");
     let (_, state) = h.api(&ui, "GET", &path, None).await;
-    assert_eq!(state, json!({ "entry_id": page["entry"]["id"], "first_activity": null }));
+    assert_eq!((&state["entry_id"], &state["entry_date"], &state["first_activity"]), (&page["entry"]["id"], &json!("2025-12-31"), &Value::Null), "{state}");
 }
 
 /// Imports three lines and handles them with one categorize_bank_transactions call.

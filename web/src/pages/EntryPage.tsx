@@ -1,11 +1,12 @@
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { ArrowRight, Ellipsis, Info, Landmark, Pencil, Undo2, X } from 'lucide-react'
 import { useState } from 'react'
-import { api, money, type Account, type BankAccount, type Company, type JournalEntry, type ProposalDetail } from '../api'
+import { api, money, type Account, type BankAccount, type Company, type JournalEntry } from '../api'
 import { draftOf, EntryLines, useEntryLines } from '../entrylines'
 import { Evidence } from '../evidence'
 import { day, when } from '../format'
 import { useRefresh } from '../refresh'
+import { Reverse } from '../reverse'
 import { go, goBack } from '../router'
 import { useNotify } from '../undo'
 import { PayeePicker } from '../vendors'
@@ -63,44 +64,6 @@ function Payee({ company, page }: { company: Company; page: EntryPageData }) {
       </span>
       <ErrorNote error={save.error} />
     </div>
-  )
-}
-
-/** Cancels a posted entry with an opposite one. The owner's reversal posts at once. */
-function Reverse({ entry, close }: { entry: JournalEntry; close: () => void }) {
-  const refresh = useRefresh()
-  const [reason, setReason] = useState('')
-  const reverse = useMutation({
-    mutationFn: async () => {
-      const proposed = await api<ProposalDetail>(`/journal/${entry.id}/reverse`, { method: 'POST', body: { rationale: reason } })
-      return api<ProposalDetail>(`/proposals/${proposed.id}/approve`, { method: 'POST', body: { note: reason } })
-    },
-    onSuccess: close,
-    onSettled: refresh,
-  })
-  return (
-    <form
-      className="space-y-3 rounded-lg bg-paper p-4"
-      onSubmit={(e) => {
-        e.preventDefault()
-        reverse.mutate()
-      }}
-    >
-      <div>
-        <h2 className="font-semibold">Reverse this entry</h2>
-        <p className="text-muted">Posts an opposite entry dated {day(entry.entry_date)}, so the two cancel out. Both stay in the ledger.</p>
-      </div>
-      <Input value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Why this entry should not exist" aria-label="Reason for reversing" autoFocus />
-      <ErrorNote error={reverse.error} />
-      <div className="flex gap-2">
-        <Button variant="danger" type="submit" busy={reverse.isPending} disabled={!reason.trim()}>
-          Reverse
-        </Button>
-        <Button variant="ghost" onClick={close}>
-          Cancel
-        </Button>
-      </div>
-    </form>
   )
 }
 

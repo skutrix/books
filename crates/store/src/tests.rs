@@ -452,6 +452,7 @@ async fn opening_balances_are_set_once_and_before_everything_else() {
         entry_date: day(date),
         balances: vec![OpeningBalance { account_id: f.checking, amount_cents: 100_000 }, OpeningBalance { account_id: card, amount_cents: 20_000 }],
         rest_account_id: rest,
+        corrects_entry_id: None,
     };
     let set = |actor: &Actor, o: OpeningBalances| {
         let (f, actor) = (&f, actor.clone());
@@ -494,6 +495,61 @@ async fn opening_balances_are_set_once_and_before_everything_else() {
     f.store.lock_period(&f.human, f.company, day("2025-12-31")).await.unwrap();
     assert!(set(&f.human, opening("2025-12-31", Some(stock))).await.unwrap_err().to_string().contains("before a period is locked"));
     assert_eq!(f.store.opening_state(f.company).await.unwrap().entry_id, None);
+}
+
+#[tokio::test]
+async fn older_history_comes_in_after_opening_balances_and_they_can_make_way_for_it() {
+    use crate::OpeningBalances;
+    use skutrix_books_core::ledger::OpeningBalance;
+    let f = fixture().await;
+    import(&f).await;
+    let stock = f.account("3000").await;
+    let set = |date: &str, cents: i64, corrects_entry_id| {
+        let opening = OpeningBalances {
+            entry_date: date.parse().unwrap(),
+            balances: vec![OpeningBalance { account_id: f.checking, amount_cents: cents }],
+            rest_account_id: Some(stock),
+            corrects_entry_id,
+        };
+        let f = &f;
+        async move { f.store.record_opening_balances(&f.human, f.company, &opening, "old books").await }
+    };
+    let warned = || async { f.store.position(f.company).await.unwrap().problems.iter().any(|p| p.kind == "opening") };
+    let first = set("2025-12-31", 100_000, None).await.unwrap().entry.id;
+    let state = f.store.opening_state(f.company).await.unwrap();
+    assert_eq!((state.entry_id, state.entry_date.as_deref()), (Some(first), Some("2025-12-31")));
+    assert_eq!(state.balances.iter().map(|b| (b.account_id, b.amount_cents)).collect::<Vec<_>>(), [(f.checking, 100_000), (stock, 100_000)], "as they are shown, not as debits and credits");
+    assert!(!warned().await);
+
+    // They are corrected from their own page too, but not twice over from a page that is out of date.
+    let second = set("2025-12-31", 90_000, Some(first)).await.unwrap().entry;
+    assert_eq!(second.corrects_entry_id, Some(first));
+    assert!(matches!(set("2025-12-31", 80_000, Some(first)).await.unwrap_err(), StoreError::Conflict(_)));
+    // Neither page moves them over something that is in the books already.
+    assert!(set("2026-01-05", 90_000, Some(second.id)).await.unwrap_err().to_string().contains("count twice"));
+    let line = |account_id, amount_cents| LineDraft { account_id, amount_cents, memo: String::new() };
+    let later = EntryDraft { entry_date: "2026-02-01".parse().unwrap(), memo: "m".into(), lines: vec![line(f.checking, 90_000), line(stock, -90_000)] };
+    assert!(f.store.correct_entry(&f.human, f.company, second.id, &later, "r").await.unwrap_err().to_string().contains("count twice"));
+
+    // Nothing keeps older history out. That it counts twice is said until the balances make way.
+    let older = "Date,Description,Amount,Reference\n06/01/2025,HOSTCO,-20.00,O1\n";
+    assert_eq!(f.store.import_bank_csv(&f.human, f.company, f.bank, "2025.csv", older, &CsvOptions::default()).await.unwrap().new_transactions, 1);
+    assert!(warned().await);
+    let third = set("2025-05-31", 92_000, Some(second.id)).await.unwrap().entry.id;
+    assert!(!warned().await);
+    let history = EntryDraft { entry_date: "2024-03-01".parse().unwrap(), memo: "From the old books".into(), lines: vec![line(f.checking, 92_000), line(stock, -92_000)] };
+    f.store.record_journal_entry(&f.human, f.company, &history, "history").await.unwrap();
+    assert!(warned().await);
+    let undo = f.store.propose_reversal(&f.human, third, None, "the history is complete").await.unwrap();
+    f.store.approve_proposal(&f.human, undo.proposal.id, "").await.unwrap();
+    assert!(!warned().await);
+
+    // A locked period holds for them as for any entry.
+    let fourth = set("2024-02-29", 100, None).await.unwrap().entry.id;
+    f.store.lock_period(&f.human, f.company, "2024-12-31".parse().unwrap()).await.unwrap();
+    assert!(set("2024-02-29", 200, Some(fourth)).await.unwrap_err().to_string().contains("locked"));
+    assert_eq!(f.store.opening_state(f.company).await.unwrap().entry_id, Some(fourth), "a refused correction changes nothing");
+    assert!(f.store.verify_chain(f.company).await.unwrap().ok);
 }
 
 #[tokio::test]

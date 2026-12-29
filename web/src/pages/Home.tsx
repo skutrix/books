@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
-import { ArrowLeftRight, ChevronRight, CircleCheck, CloudAlert, FileQuestion, FileText, FileX, Inbox, Landmark, PlugZap, Scale, ScanText, ShieldAlert, ShieldCheck, ShoppingBag, EyeOff, Unplug, Upload, type LucideIcon } from 'lucide-react'
+import { ArrowLeftRight, ChevronRight, CircleCheck, CloudAlert, FileQuestion, FileText, FileX, Inbox, Landmark, ListTree, PlugZap, Scale, ScanText, ShieldAlert, ShieldCheck, ShoppingBag, EyeOff, Unplug, Upload, type LucideIcon } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { api, money, type BankAccount, type BankTransaction, type ChainReport, type Company, type DocumentPage, type MissingReport, type PlatformStatus, type Platforms, type ProfitAndLoss, type Proposal, type StatementCheck, type TrialBalanceRow } from '../api'
 import { useBooksFolder } from '../booksfolder'
@@ -37,7 +37,7 @@ function Figure({ label, cents, note, open }: { label: string; cents: number | u
   )
 }
 
-const PROBLEM_ICONS: Record<string, LucideIcon> = { unposted: ArrowLeftRight, statement: Scale, connection: PlugZap, excluded: EyeOff, platform: ShoppingBag }
+const PROBLEM_ICONS: Record<string, LucideIcon> = { unposted: ArrowLeftRight, statement: Scale, connection: PlugZap, excluded: EyeOff, platform: ShoppingBag, opening: ListTree }
 
 function Todo({ icon: Icon, quiet, children, open }: { icon: LucideIcon; quiet?: boolean; children: ReactNode; open: () => void }) {
   return (

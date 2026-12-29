@@ -108,6 +108,17 @@ pub struct OpeningBalance {
     pub amount_cents: i64,
 }
 
+impl OpeningBalance {
+    /// Turns an amount as it is shown into a debit or credit, and one of those back.
+    fn turned(amount_cents: i64, kind: AccountType) -> i64 {
+        if matches!(kind, AccountType::Asset | AccountType::Expense) { amount_cents } else { -amount_cents }
+    }
+
+    pub fn from_ledger(account_id: i64, ledger_cents: i64, kind: AccountType) -> Self {
+        OpeningBalance { account_id, amount_cents: Self::turned(ledger_cents, kind) }
+    }
+}
+
 impl EntryDraft {
     /// The entry that starts the books. What the balances do not explain is never booked unasked: it is
     /// refused, unless the owner named the equity account that it belongs to.
@@ -121,8 +132,7 @@ impl EntryDraft {
         }
         let mut lines: Vec<LineDraft> = Vec::new();
         for (balance, kind) in balances.iter().filter(|(b, _)| b.amount_cents != 0) {
-            let debit = matches!(kind, AccountType::Asset | AccountType::Expense);
-            lines.push(LineDraft { account_id: balance.account_id, amount_cents: if debit { balance.amount_cents } else { -balance.amount_cents }, memo: String::new() });
+            lines.push(LineDraft { account_id: balance.account_id, amount_cents: OpeningBalance::turned(balance.amount_cents, *kind), memo: String::new() });
         }
         if lines.is_empty() {
             return invalid("enter at least one balance");
@@ -299,6 +309,9 @@ mod tests {
         let rest = of(&[(1, 9000, Asset), (2, 2000, Liability)], Some((3, Equity))).unwrap();
         assert!(rest.validate().is_ok());
         assert_eq!(amounts(rest), [(1, 9000), (2, -2000), (3, -7000)]);
+        for (kind, shown) in [(Asset, -2000), (Expense, -2000), (Liability, 2000), (Equity, 2000), (Income, 2000)] {
+            assert_eq!(OpeningBalance::from_ledger(2, -2000, kind).amount_cents, shown, "{kind}");
+        }
 
         for (balances, rest, says) in [
             (vec![(1, 9000, Asset), (2, 2000, Liability)], None, "70.00 is not accounted for"),
