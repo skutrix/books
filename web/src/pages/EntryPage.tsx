@@ -17,7 +17,7 @@ type EntryPageData = {
   vendor: { id: number; name: string } | null
   payee_source: '' | 'set' | 'memo' | 'document'
   payee_changes: { payee: string; set_by: string; set_at: string }[]
-  bank_lines: { id: number; bank_account: string; ledger_account_id: number; posted_date: string; amount_cents: number; description: string; details: string | null; withheld_tax_cents: number | null; how: 'booked' | 'matched' }[]
+  bank_lines: { id: number; bank_account: string; ledger_account_id: number; posted_date: string; amount_cents: number; description: string; details: string | null; withheld_tax_cents: number | null; collected_tax_cents: number | null; how: 'booked' | 'matched' }[]
   related: { id: number; seq: number; entry_date: string; memo: string; relation: 'reverses' | 'reversed_by' | 'corrects' | 'corrected_by' }[]
   proposal: { id: number; kind: string; rationale: string; proposed_by: string; proposed_at: string; reviewed_by: string | null; review_note: string | null; cites_missing_document: boolean } | null
   posted_by: string
@@ -298,6 +298,7 @@ export function EntryPage({ company, entryId }: { company: Company; entryId: num
                         <span className="block text-xs text-muted">
                           {b.bank_account} · {day(b.posted_date)}
                           {b.withheld_tax_cents ? ` · ${money(-b.withheld_tax_cents)} of it is tax withheld, not a fee` : ''}
+                          {b.collected_tax_cents ? ` · ${money(Math.abs(b.collected_tax_cents))} of it is sales tax` : ''}
                         </span>
                       </span>
                       <Amount cents={b.amount_cents} signed />
