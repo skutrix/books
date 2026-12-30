@@ -5047,7 +5047,7 @@ dependencies = [
 
 [[package]]
 name = "skutrix-books-app"
-version = "0.1.0-beta.8"
+version = "0.1.0-beta.9"
 dependencies = [
  "anyhow",
  "rfd",
@@ -5065,7 +5065,7 @@ dependencies = [
 
 [[package]]
 name = "skutrix-books-core"
-version = "0.1.0-beta.8"
+version = "0.1.0-beta.9"
 dependencies = [
  "chrono",
  "csv",
@@ -5083,7 +5083,7 @@ dependencies = [
 
 [[package]]
 name = "skutrix-books-harness"
-version = "0.1.0-beta.8"
+version = "0.1.0-beta.9"
 dependencies = [
  "anyhow",
  "chrono",
@@ -5102,7 +5102,7 @@ dependencies = [
 
 [[package]]
 name = "skutrix-books-server"
-version = "0.1.0-beta.8"
+version = "0.1.0-beta.9"
 dependencies = [
  "anyhow",
  "async-imap",
@@ -5144,7 +5144,7 @@ dependencies = [
 
 [[package]]
 name = "skutrix-books-store"
-version = "0.1.0-beta.8"
+version = "0.1.0-beta.9"
 dependencies = [
  "chrono",
  "hex",
