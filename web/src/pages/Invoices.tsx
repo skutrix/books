@@ -1,10 +1,12 @@
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { Building2, CircleCheck, Coins, Ellipsis, Package, Pencil, Percent, Plus, ReceiptText, SearchX, SlidersHorizontal, Undo2 } from 'lucide-react'
 import { useState } from 'react'
-import { api, money, type Company, type CustomerPageData, type Invoice, type Owed, type Product, type TaxRate } from '../api'
+import { api, money, type Company, type CustomerPageData, type Invoice, type InvoiceList, type Owed, type Product, type TaxRate } from '../api'
 import { AccountPicker } from '../combobox'
 import { count, percent, plainAmount, toCents, toPpm } from '../format'
-import { CreditPanel, CustomerForm, InvoiceTable, PaymentPanel, Payments, RefundPanel, useAccounts, useCustomers, useInvoices, useProducts, useTaxRates } from '../invoicing'
+import { CreditPanel, CustomerForm, CustomerInvoices, invoiceHead, invoiceRow, PaymentPanel, Payments, RefundPanel, useAccounts, useCustomers, useProducts, useTaxRates } from '../invoicing'
+import { LongList, useLongList } from '../longlist'
+import { filterQuery, RecordFilterBar, useRecordFilter } from '../recordfilter'
 import { useRefresh } from '../refresh'
 import { go, goBack, useKept } from '../router'
 import { CategorySelect, TaxSources, useSalesTax } from '../salestax'
@@ -37,30 +39,47 @@ export function Invoices({ company, view }: { company: Company; view?: string })
   )
 }
 
-const FILTERS: { value: string; label: string; fits: (i: Invoice) => boolean }[] = [
-  { value: 'all', label: 'All', fits: () => true },
-  { value: 'draft', label: 'Drafts', fits: (i) => i.state === 'draft' },
-  { value: 'open', label: 'Unpaid', fits: (i) => i.owed_cents > 0 },
-  { value: 'late', label: 'Late', fits: (i) => i.days_late > 0 },
-  { value: 'paid', label: 'Paid', fits: (i) => i.state === 'paid' },
+const STANDINGS = [
+  { value: 'all', label: 'All' },
+  { value: 'draft', label: 'Drafts' },
+  { value: 'open', label: 'Unpaid' },
+  { value: 'late', label: 'Late' },
+  { value: 'paid', label: 'Paid' },
 ]
 
 function All({ company }: { company: Company }) {
-  const invoices = useInvoices(company)
-  const [search, setSearch] = useKept('invoices.search', '')
-  const [filter, setFilter] = useKept('invoices.filter', 'all')
-  if (invoices.error) return <ErrorNote error={invoices.error} />
-  if (!invoices.data) return <Loading />
-  if (invoices.data.length === 0) return <Empty icon={ReceiptText}>No invoices yet. An invoice starts as a draft, gets its number when you issue it, and can be saved as a PDF to send.</Empty>
-  const words = search.trim().toLowerCase().split(/\s+/)
-  const chosen = FILTERS.find((f) => f.value === filter) ?? FILTERS[0]
-  const rows = invoices.data.filter((i) => chosen.fits(i) && words.every((w) => `${i.number ?? 'draft'} ${i.customer} ${i.reference} ${money(i.total_cents)}`.toLowerCase().includes(w)))
+  const [filter, setFilter] = useRecordFilter('invoices.find')
+  const [standing, setStanding] = useKept('invoices.filter', 'all')
+  const query = filterQuery(filter)
+  const list = useLongList<InvoiceList, Invoice>({
+    name: ['invoices', company.id, 'page'],
+    path: `/companies/${company.id}/invoices/page?view=${standing}&${query}`,
+    total: (a) => a.shown_invoices,
+    rows: (a) => a.invoices,
+  })
+  const a = list.answer
+  const narrowed = query !== '' || standing !== 'all'
   return (
     <>
-      <FilterBar search={search} onSearch={setSearch} placeholder="Search number, customer or amount">
-        <Segmented label="Which invoices" value={chosen.value} onChange={setFilter} options={FILTERS} />
-      </FilterBar>
-      {rows.length === 0 ? <Empty icon={SearchX}>No invoices match.</Empty> : <InvoiceTable invoices={rows} />}
+      <ErrorNote error={list.error} />
+      {a?.all_invoices === 0 ? (
+        <Empty icon={ReceiptText}>No invoices yet. An invoice starts as a draft, gets its number when you issue it, and can be saved as a PDF to send.</Empty>
+      ) : (
+        <LongList
+          list={list}
+          months={a?.months ?? []}
+          columns={6}
+          bar={
+            <RecordFilterBar filter={filter} setFilter={setFilter} placeholder="Search number, customer or amount">
+              {a && <span className="num text-muted">{narrowed ? `${a.shown_invoices.toLocaleString('en-US')} of ${a.all_invoices.toLocaleString('en-US')}` : count(a.all_invoices, 'invoice')}</span>}
+              <Segmented label="Which invoices" value={standing} onChange={setStanding} options={STANDINGS} />
+            </RecordFilterBar>
+          }
+          empty={a ? <Empty icon={SearchX}>No invoices match.</Empty> : !list.error && <Loading rows={10} />}
+          head={invoiceHead()}
+          row={(i, index) => invoiceRow(i, false, index)}
+        />
+      )}
     </>
   )
 }
@@ -268,7 +287,7 @@ export function CustomerPage({ company, id }: { company: Company; id: number }) 
           ['Note', c.note],
         ]}
       />
-      <Section title="Invoices">{invoices.length === 0 ? <Empty icon={ReceiptText}>No invoices yet.</Empty> : <InvoiceTable invoices={invoices} ofOne />}</Section>
+      <Section title="Invoices">{invoices.length === 0 ? <Empty icon={ReceiptText}>No invoices yet.</Empty> : <CustomerInvoices invoices={invoices} />}</Section>
       {(payments.length > 0 || invoices.length > 0) && (
         <Section title="Payments">
           <Payments company={company} payments={payments} />

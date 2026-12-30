@@ -863,6 +863,8 @@ export type Invoice = {
   days_late: number
 }
 
+export type InvoiceList = { all_invoices: number; shown_invoices: number; months: MonthCount[]; invoices: Invoice[] }
+
 /** `quantity` is in thousandths: 1500 is one and a half. */
 export type InvoiceLine = {
   id: number

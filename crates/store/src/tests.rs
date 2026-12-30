@@ -2692,6 +2692,35 @@ async fn a_cash_invoice_in_a_locked_period_can_be_issued_and_an_accrual_one_cann
 }
 
 #[tokio::test]
+async fn the_invoice_list_is_read_in_parts_with_the_months_of_all_that_fit() {
+    let b = Billing::new(TaxBasis::Cash).await;
+    let paid = b.issued("2026-01-05", vec![b.line(5_000, None, false)]).await.invoice;
+    b.pay("2026-01-20", 5_000, &[(paid.id, 5_000)]).await.unwrap();
+    for date in ["2026-02-10", "2026-02-20"] {
+        b.issued(date, vec![b.line(120_000, None, false)]).await;
+    }
+    b.draft("2026-03-01", vec![b.line(7_000, None, false)]).await;
+    let list = async |view: &str, filter: RegisterFilter, limit: i64| b.f.store.invoice_list(b.f.company, view, &filter, limit, day(TODAY)).await;
+    let month = |month: &str, lines| crate::MonthCount { month: month.into(), lines };
+
+    let part = list("all", RegisterFilter { skip: 1, ..Default::default() }, 2).await.unwrap();
+    assert_eq!((part.all_invoices, part.shown_invoices), (4, 4));
+    assert_eq!(part.months, [month("2026-03", 1), month("2026-02", 2), month("2026-01", 1)]);
+    assert_eq!(part.invoices.iter().map(|i| i.issue_date.as_str()).collect::<Vec<_>>(), ["2026-02-20", "2026-02-10"]);
+
+    for (view, dates) in [("draft", vec!["2026-03-01"]), ("open", vec!["2026-02-20", "2026-02-10"]), ("paid", vec!["2026-01-05"])] {
+        let found = list(view, RegisterFilter::default(), 50).await.unwrap();
+        assert_eq!(found.invoices.iter().map(|i| i.issue_date.as_str()).collect::<Vec<_>>(), dates, "{view}");
+        assert_eq!((found.all_invoices, found.shown_invoices), (4, dates.len() as i64));
+    }
+    let late = list("late", RegisterFilter::default(), 50).await.unwrap();
+    assert!(late.invoices.iter().all(|i| i.days_late > 0));
+    let found = list("all", RegisterFilter { text: Some("globex 1,200".into()), to: Some(day("2026-02-15")), ..Default::default() }, 50).await.unwrap();
+    assert_eq!((found.shown_invoices, found.months), (1, vec![month("2026-02", 1)]));
+    assert!(list("void", RegisterFilter::default(), 50).await.is_err());
+}
+
+#[tokio::test]
 async fn a_line_without_a_price_takes_everything_from_its_product() {
     let b = Billing::new(TaxBasis::Cash).await;
     let product = ProductDraft { name: "Support".into(), description: "Support, per hour".into(), unit_price_cents: 9_000, account_id: Some(b.f.sales), tax_rate_id: Some(b.tax), tax_category: None, is_active: None };

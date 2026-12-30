@@ -12,7 +12,7 @@ use chrono::NaiveDate;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use crate::api::{ask, file_answer, invalid, ok, owner_only, refused, shell_of, ApiError, ApiResult, App};
+use crate::api::{ask, file_answer, invalid, ok, owner_only, refused, shell_of, ApiError, ApiResult, App, RegisterQuery};
 use crate::connectors::Connections;
 use crate::folder::Folder;
 use crate::invoicepdf;
@@ -33,6 +33,7 @@ pub fn router() -> Router<App> {
         .route("/companies/{company}/invoice-logos/{id}", get(logo))
         .route("/companies/{company}/owed", get(owed))
         .route("/companies/{company}/invoices", get(invoices).post(add_invoice))
+        .route("/companies/{company}/invoices/page", get(invoice_list))
         .route("/companies/{company}/invoices/try", post(try_invoice))
         .route("/companies/{company}/invoices/{id}", get(invoice).post(update_invoice))
         .route("/companies/{company}/invoices/{id}/delete", post(delete_draft))
@@ -168,6 +169,16 @@ async fn owed(State(store): State<App>, Path(company): Path<i64>) -> ApiResult<V
 
 async fn invoices(State(store): State<App>, Path(company): Path<i64>, Query(q): Query<InvoicesQuery>) -> ApiResult<Value> {
     ok(store.invoices(company, q.customer_id, today()).await?)
+}
+
+#[derive(Deserialize)]
+struct ViewQuery {
+    view: Option<String>,
+}
+
+async fn invoice_list(State(store): State<App>, Path(company): Path<i64>, Query(list): Query<ViewQuery>, Query(q): Query<RegisterQuery>) -> ApiResult<Value> {
+    let (filter, limit) = q.filter();
+    ok(store.invoice_list(company, list.view.as_deref().unwrap_or("all"), &filter, limit, today()).await?)
 }
 
 #[derive(Deserialize)]

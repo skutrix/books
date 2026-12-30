@@ -65,7 +65,7 @@ pub use providers::{Billing, ProviderPatch, ProviderSetting};
 pub use position::{dollars, Position, PositionProblem};
 pub use intake::{DocumentCandidate, DocumentHit, DocumentPage, DocumentSearch, IntakeOptions, IntakeOutcome, Rejection, MATCH_DAYS};
 pub use invoicemail::{InvoiceEmail, InvoiceLetter, MailSending};
-pub use invoices::{BillTo, CreditLine, CreditNote, CreditNoteDraft, Invoice, InvoiceDraft, InvoiceLine, InvoiceLineDraft, InvoicePage, Letterhead, Paper, PaperLine, PaperOf, PayOnline};
+pub use invoices::{BillTo, CreditLine, CreditNote, CreditNoteDraft, Invoice, InvoiceDraft, InvoiceLine, InvoiceLineDraft, InvoiceList, InvoicePage, Letterhead, Paper, PaperLine, PaperOf, PayOnline};
 pub use mailbox::{MailIgnore, Mailbox, MailboxCheck, MailboxMessage, NewMailbox};
 pub use missing::{AccountDocumentRule, MissingDocument, MissingFilter, MissingReport, UndocumentedEntry};
 pub use register::{AccountRegister, MonthCount, RegisterFilter, RegisterLine};
