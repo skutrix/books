@@ -95,6 +95,8 @@ pub struct Reading {
     pub since: Option<NaiveDate>,
     /// The owner's choices for a payment platform (see `skutrix_books_core::platforms`).
     pub options: BTreeMap<String, String>,
+    /// Whether to tell the sales tax the company collected apart, which can take more access to the service.
+    pub sales_tax: bool,
 }
 
 #[async_trait]
@@ -105,7 +107,7 @@ pub trait ApiConnector: Send + Sync {
     /// Checks the credentials' form without contacting the service. Messages never repeat a value.
     fn inspect(&self, credentials: &Credentials) -> CoreResult<CredentialSummary>;
     /// Asks the service whether the credentials can read everything a sync needs.
-    async fn check(&self, http: &reqwest::Client, credentials: &Credentials) -> StoreResult<()>;
+    async fn check(&self, http: &reqwest::Client, credentials: &Credentials, reading: &Reading) -> StoreResult<()>;
     /// Fetches what is new since `cursor`, the value an earlier fetch returned.
     /// Re-reading some of what was fetched before is fine: lines already imported are skipped.
     async fn fetch(&self, http: &reqwest::Client, credentials: &Credentials, cursor: Option<&str>, reading: &Reading) -> StoreResult<Fetched>;
@@ -223,6 +225,11 @@ impl Connections {
         }
     }
 
+    async fn reading(store: &Store, company_id: i64, bank_account_id: i64) -> StoreResult<Reading> {
+        let (since, options) = store.platform_reading(company_id, bank_account_id).await?;
+        Ok(Reading { since, options, sales_tax: store.splits_sales_tax(bank_account_id).await? })
+    }
+
     pub async fn status(&self, store: &Store, company_id: i64, bank_account_id: i64) -> StoreResult<Option<Connection>> {
         store.connection(company_id, bank_account_id).await
     }
@@ -234,7 +241,7 @@ impl Connections {
         let credentials = Self::tidy(&connector.describe(), entered)?;
         let summary = connector.inspect(&credentials)?;
         // Fail here, before anything is saved, if the credentials cannot read what a sync needs.
-        connector.check(&self.http, &credentials).await?;
+        connector.check(&self.http, &credentials, &Self::reading(store, company_id, bank_account_id).await?).await?;
 
         let was_connected = store.connection(company_id, bank_account_id).await?.is_some();
         let connection = store.save_connection(actor, company_id, bank_account_id, &summary.hint, summary.warning.as_deref()).await?;
@@ -284,8 +291,8 @@ impl Connections {
         connection: &Connection,
     ) -> StoreResult<(SyncSummary, Option<String>)> {
         let credentials = self.credentials_of(connector, connection)?;
-        let (since, options) = store.platform_reading(company_id, connection.bank_account_id).await?;
-        let fetched = connector.fetch(&self.http, &credentials, connection.cursor.as_deref(), &Reading { since, options }).await?;
+        let reading = Self::reading(store, company_id, connection.bank_account_id).await?;
+        let fetched = connector.fetch(&self.http, &credentials, connection.cursor.as_deref(), &reading).await?;
         drop(credentials);
 
         let label = format!("{} API sync", connector.describe().service);

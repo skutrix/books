@@ -74,6 +74,9 @@ pub struct BankTransaction {
     /// Positive is money in.
     pub amount_cents: i64,
     pub description: String,
+    /// How much of a platform's sale or refund is sales tax the company collected and owes, signed like the line.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub collected_tax_cents: Option<i64>,
     /// Who it was with, as the bank's statement prints it, once a statement covering the line has been read.
     pub details: Option<String>,
     pub external_id: Option<String>,
