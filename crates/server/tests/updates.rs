@@ -73,7 +73,7 @@ impl World {
         let headless = desktop.is_none();
         let desktop = Arc::new(desktop.unwrap_or_default());
         let shell = (!headless).then(|| desktop.clone() as Arc<dyn Shell>);
-        let config = Config { data_dir: dir.path().to_path_buf(), addr: SocketAddr::from(([127, 0, 0, 1], 0)), web_dir: None, run_harness: false, secrets: None, connectors: None, vendor_feeds: None, mail: None, clis: None, shell, releases };
+        let config = Config { data_dir: dir.path().to_path_buf(), addr: SocketAddr::from(([127, 0, 0, 1], 0)), web_dir: None, run_harness: false, secrets: None, connectors: None, vendor_feeds: None, mail: None, smtp: None, clis: None, shell, releases };
         World { running: start(config).await.unwrap(), dir, desktop, github }
     }
 

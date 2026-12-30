@@ -4,12 +4,14 @@ use std::collections::{BTreeSet, HashMap};
 
 use skutrix_books_core::stripeapi::{self, BalanceTransaction, KeyKind};
 use skutrix_books_core::stripetax::{self, Charge, CheckoutSession, CreditNote, InvoicePayment, Refund};
-use skutrix_books_core::{CoreResult, Feed};
-use skutrix_books_store::{StoreError, StoreResult};
+use skutrix_books_core::{CoreError, CoreResult, Feed};
+use skutrix_books_store::{MadePayLink, PayOrder, StoreError, StoreResult};
 use async_trait::async_trait;
 use futures_util::{stream, StreamExt, TryStreamExt};
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
+
+use crate::paylinks::PayLinks;
 
 use super::{problem, ApiConnector, ApiDescription, CredentialField, CredentialSummary, Credentials, Fetched, Reading};
 
@@ -19,8 +21,11 @@ const OVERLAP_SECONDS: i64 = 3 * 24 * 3600;
 /// A stop for runaway paging: 100 transactions a page.
 const MAX_PAGES: usize = 2000;
 const KEY: &str = "api_key";
+const LINKS_ACCESS: &str = "Give the restricted key Write access to Payment Links.";
+const BALANCE_ACCESS: &str = "Give the restricted key Read access to Balance (balance_read).";
+const TAX_ACCESS: &str = "To split out the sales tax in your charges, give the restricted key Read access to Charges (charge_read), Invoices (invoice_read), Checkout Sessions (checkout_session_read) and Credit notes (credit_note_read). To import without it, choose not to split out sales tax in the platform's settings.";
 /// The version of Stripe's API the answers are read in, whatever the account's own default is. Older ones do not say
-/// which invoice a payment paid.
+/// which invoice a payment paid, and in ones before 2025-07-30 a payment link cannot carry its own price.
 const VERSION: &str = "2025-08-27.basil";
 /// Sales and refunds whose tax is looked up at the same time. Each takes a few requests, and Stripe limits their rate.
 const LOOKUPS: usize = 4;
@@ -61,15 +66,26 @@ impl StripeApi {
     }
 
     async fn get<T: DeserializeOwned>(&self, http: &reqwest::Client, key: &str, path: &str, query: &[(&str, String)]) -> StoreResult<T> {
-        let response = http
-            .get(format!("{}{path}", self.base))
-            .bearer_auth(key)
-            .header("Stripe-Version", VERSION)
-            .query(query)
-            .send()
-            .await
-            // `without_url` keeps the message to the kind of failure.
-            .map_err(|e| problem(format!("could not reach Stripe: {}", e.without_url())))?;
+        let access = if path.starts_with("/v1/balance") { BALANCE_ACCESS } else { TAX_ACCESS };
+        self.answer(http.get(format!("{}{path}", self.base)).query(query), key, access).await
+    }
+
+    /// A change at Stripe. Only for payment links, with the key the owner made for them.
+    fn change(&self, http: &reqwest::Client, path: &str, form: &[(&str, String)]) -> reqwest::RequestBuilder {
+        http.post(format!("{}{path}", self.base)).form(form)
+    }
+
+    async fn send(&self, request: reqwest::RequestBuilder, key: &str) -> StoreResult<reqwest::Response> {
+        // `without_url` keeps the message to the kind of failure.
+        request.bearer_auth(key).header("Stripe-Version", VERSION).send().await.map_err(|e| problem(format!("could not reach Stripe: {}", e.without_url())))
+    }
+
+    /// Sends a request and reads the answer. `access` says what the key needs when Stripe turns it away.
+    async fn answer<T: DeserializeOwned>(&self, request: reqwest::RequestBuilder, key: &str, access: &str) -> StoreResult<T> {
+        Self::read(self.send(request, key).await?, access).await
+    }
+
+    async fn read<T: DeserializeOwned>(response: reqwest::Response, access: &str) -> StoreResult<T> {
         let status = response.status();
         if status.is_success() {
             return response.json::<T>().await.map_err(|e| problem(format!("Stripe's answer could not be read: {}", e.without_url())));
@@ -82,11 +98,8 @@ impl StripeApi {
             .and_then(|v| v["error"]["message"].as_str().map(String::from))
             .unwrap_or_default();
         Err(problem(match status.as_u16() {
-            401 => "Stripe did not accept the key. It may have been deleted or mistyped; replace it in Settings, under Connections.".to_string(),
-            403 if path.starts_with("/v1/balance") => format!("the key is not allowed to read this from Stripe. Give the restricted key Read access to Balance (balance_read). {detail}"),
-            403 => format!(
-                "the key is not allowed to read the sales tax in your charges. In Stripe, give the restricted key Read access to Charges (charge_read), Invoices (invoice_read), Checkout Sessions (checkout_session_read) and Credit notes (credit_note_read). To import without it, choose not to split out sales tax in the platform's settings. {detail}"
-            ),
+            401 => "Stripe did not accept the key. It may have been deleted or mistyped; enter a new one where you connected Stripe.".to_string(),
+            403 => format!("the key is not allowed to do this at Stripe. {access} {detail}"),
             429 => "Stripe asked to slow down; try again in a minute.".to_string(),
             code => format!("Stripe answered with an error ({code}). {detail}"),
         }))
@@ -239,5 +252,72 @@ impl ApiConnector for StripeApi {
             cursor: transactions.iter().map(|t| t.created).max().map(|newest| newest.to_string()),
             balance_cents: Some(balance_cents),
         })
+    }
+
+    fn pay_links(&self) -> Option<&dyn PayLinks> {
+        Some(self)
+    }
+}
+
+#[derive(Deserialize)]
+struct Link {
+    id: String,
+    url: String,
+}
+
+#[async_trait]
+impl PayLinks for StripeApi {
+    fn describe(&self) -> ApiDescription {
+        ApiDescription {
+            service: "Stripe",
+            summary: "Customers open the link and pay by card, or however else you accept payments at Stripe. Stripe takes its usual fee.",
+            steps: &[
+                "In the Stripe Dashboard open Developers, then API keys, and create a restricted key.",
+                "Give it Write access to Payment Links. Leave everything else at None.",
+                "Paste the key here. It is a second key, next to the one that reads your balance.",
+            ],
+            fields: vec![CredentialField { name: KEY, label: "Restricted key for payment links", placeholder: "rk_live_…", secret: true, multiline: false }],
+            reports_balance: false,
+        }
+    }
+
+    fn inspect(&self, credentials: &Credentials) -> CoreResult<String> {
+        let key = Self::key(credentials);
+        match stripeapi::key_kind(key)? {
+            KeyKind::Restricted => {
+                let test = if key.starts_with("rk_test_") { "test " } else { "" };
+                Ok(format!("{test}key ending {}", stripeapi::key_hint(key).replace('…', "")))
+            }
+            KeyKind::FullAccess => Err(CoreError::Invalid("this key can move money in your Stripe account; create a restricted key that can only write Payment Links (it starts with rk_)".into())),
+        }
+    }
+
+    async fn check(&self, http: &reqwest::Client, credentials: &Credentials) -> StoreResult<()> {
+        let request = http.get(format!("{}/v1/payment_links", self.base)).query(&[("limit", "1")]);
+        self.answer::<serde_json::Value>(request, Self::key(credentials), LINKS_ACCESS).await.map(drop)
+    }
+
+    async fn make(&self, http: &reqwest::Client, credentials: &Credentials, order: &PayOrder) -> StoreResult<MadePayLink> {
+        let form = [
+            ("line_items[0][quantity]", "1".to_string()),
+            ("line_items[0][price_data][currency]", "usd".to_string()),
+            ("line_items[0][price_data][unit_amount]", order.amount_cents.to_string()),
+            ("line_items[0][price_data][product_data][name]", order.description.clone()),
+            // Stripe repeats this in its list of transactions, where the payment is recognized by it.
+            ("payment_intent_data[description]", order.description.clone()),
+            ("restrictions[completed_sessions][limit]", "1".to_string()),
+            ("inactive_message", format!("Invoice {} has been paid or has changed. Please ask us if you are not sure.", order.number)),
+        ];
+        let link: Link = self.answer(self.change(http, "/v1/payment_links", &form), Self::key(credentials), LINKS_ACCESS).await?;
+        Ok(MadePayLink { external_id: link.id, url: link.url })
+    }
+
+    async fn close(&self, http: &reqwest::Client, credentials: &Credentials, external_id: &str) -> StoreResult<()> {
+        let request = self.change(http, &format!("/v1/payment_links/{external_id}"), &[("active", "false".to_string())]);
+        let response = self.send(request, Self::key(credentials)).await?;
+        if response.status() == reqwest::StatusCode::NOT_FOUND {
+            return Ok(());
+        }
+        Self::read::<serde_json::Value>(response, LINKS_ACCESS).await.map(drop)
     }
 }

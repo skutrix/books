@@ -73,9 +73,10 @@ pub fn pick(window: Option<&WebviewWindow>, title: &str, start: Option<&Path>) -
     dialog.pick_folder()
 }
 
-/// Asks where to save a zip file. The system starts in the folder used last and asks before replacing a file.
+/// Asks where to save a file: a zip file or a PDF, by its name. The system starts in the folder used last and asks before replacing a file.
 pub fn pick_file(window: Option<&WebviewWindow>, title: &str, name: &str) -> Option<PathBuf> {
-    let mut dialog = FileDialog::new().set_title(title).set_file_name(name).add_filter("Zip file", &["zip"]);
+    let (kind, extension) = if name.ends_with(".pdf") { ("PDF", "pdf") } else { ("Zip file", "zip") };
+    let mut dialog = FileDialog::new().set_title(title).set_file_name(name).add_filter(kind, &[extension]);
     if let Some(window) = window {
         dialog = dialog.set_parent(window);
     }

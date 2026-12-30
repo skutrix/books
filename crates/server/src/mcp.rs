@@ -66,6 +66,14 @@ Vendors
 - An entry belongs to a vendor through its payee or the bank's words. When it is under the wrong vendor or none, set_entry_vendor puts it right. add_vendor adds one; give the other names it goes by, as the bank writes them.
 - check_vendor fetches new invoices from a vendor the owner has connected. A vendor's website and credentials are the owner's to set.
 
+Invoices the company sends
+- list_customers shows who the company bills, what each owes, and the products and tax rates an invoice can use. add_customer adds one and update_customer changes one; give the other names it goes by, as the bank writes them, because deposits are recognized by them. save_product adds a product or changes its text, price, account or tax. Change these when the owner asks, or a document the owner pointed you to says so. Invoices already written keep what they say.
+- draft_invoice writes a draft, or changes one of your own. Take prices from the products or from what the owner told you, never from a guess. Only the owner issues an invoice, makes its payment link, sends it by email, voids it, gives a credit note, and changes tax rates and the look of the invoice.
+- A deposit that pays an invoice is booked to that invoice, never to an income account: the income is already counted through the invoice, or is counted by the payment itself when the books are kept on the cash basis. When the bank's words give the invoice number or the customer and the amount fits, this happens by itself.
+- With with_candidates, list_bank_transactions gives 'invoice_candidates' for a deposit that may pay an invoice. Use propose_invoice_payment when the evidence shows which. The same amount alone is not evidence: if only the amount fits, leave the line and say which invoices it could be.
+- get_invoice shows an invoice's payment link under 'pay_link' and what was sent under 'emails'. A line on a payment platform that names an invoice with a payment link belongs to that invoice, not to sales or refunds.
+- Owed to the company, by customer and by how late, is under 'owed' in list_invoices.
+
 Reconciling
 - reconciliation_report shows what stands between the books and a statement. Lines at the bank that are not in the books need a category or a match; entries in the books that the bank never shows may be duplicates or mistakes, and are corrected with propose_reversal or a correcting entry.
 - Only record a reconciliation with a closing balance the owner gave you or that you read from the statement itself.
@@ -108,6 +116,11 @@ If you are a reviewer
 6. A 'journal_batch' proposal: you cannot see the source, so check what you can. Recompute the control totals in the rationale from the entries, check that accounts are used sensibly for their type and that memos trace back to the source, and look for duplicates. Approve only if the totals agree.
 ";
 
+/// As with the company's own, a customer's tax number stays with the owner.
+fn without_tax_id(customer: skutrix_books_store::Customer) -> skutrix_books_store::Customer {
+    skutrix_books_store::Customer { tax_id: String::new(), ..customer }
+}
+
 struct ToolSpec {
     name: &'static str,
     needs: Action,
@@ -131,11 +144,11 @@ fn page_prop() -> Value {
 }
 
 fn page_id_prop() -> Value {
-    json!({ "type": "integer", "description": "One record on that page: a journal entry, document, account, vendor or proposal (page 'review') id. For 'transactions' it is the bank account's id." })
+    json!({ "type": "integer", "description": "One record on that page: a journal entry, document, account, vendor, invoice, customer or proposal (page 'review') id. For 'transactions' it is the bank account's id." })
 }
 
 fn page_view_prop() -> Value {
-    json!({ "type": "string", "description": "A part of the page. transactions, with a bank account's id: review, posted, excluded, reconcile. reports: profit-and-loss, balance-sheet, trial-balance. assistants: jobs, providers, connections, rules." })
+    json!({ "type": "string", "description": "A part of the page. transactions, with a bank account's id: review, posted, excluded, reconcile. invoices: owed. reports: profit-and-loss, balance-sheet, trial-balance. assistants: jobs, providers, connections, rules." })
 }
 
 const TOOLS: &[ToolSpec] = &[
@@ -150,7 +163,7 @@ const TOOLS: &[ToolSpec] = &[
         schema: || object(json!({
             "company_id": company_prop(),
             "bank_account_id": { "type": "integer", "description": "Only lines of this account." },
-            "with_candidates": { "type": "boolean", "description": "Add 'match_candidates' to each uncategorized line: the posted entries it could be linked to, as list_match_candidates gives them. Saves a call per line." },
+            "with_candidates": { "type": "boolean", "description": "Add 'match_candidates' to each uncategorized line: the posted entries it could be linked to, as list_match_candidates gives them. To a deposit that may pay an invoice, also 'invoice_candidates': the open invoices, and whether the bank's words hold the invoice's number ('number') or the customer's name ('name'), or only the amount is the same ('amount'). Saves a call per line." },
             "status": { "type": "string", "enum": ["uncategorized", "pending", "posted", "matched"], "description": "uncategorized = needs a proposal or a match; pending = proposal awaiting a decision; posted = booked from this line; matched = linked to an entry that was already in the ledger." },
             "limit": { "type": "integer", "minimum": 1, "maximum": 1000 }
         }), &[]),
@@ -167,6 +180,113 @@ const TOOLS: &[ToolSpec] = &[
             "names": { "type": "array", "items": { "type": "string" }, "description": "Other names it goes by, on invoices and in the bank's words, such as \"MSFT\"." },
             "account_id": { "type": "integer", "description": "The expense account its costs usually go to." }
         }), &["name"]),
+    },
+    ToolSpec { name: "list_customers", needs: Action::Read, description: "The customers with their names, what each was invoiced, owes and has as credit, and the products, prices and tax rates to use on an invoice.", schema: || object(json!({ "company_id": company_prop() }), &[]) },
+    ToolSpec {
+        name: "add_customer",
+        needs: Action::Propose,
+        description: "Add a customer to invoice. Use only details the owner or a document gave.",
+        schema: || object(json!({
+            "company_id": company_prop(),
+            "name": { "type": "string", "description": "As it should stand on the invoice." },
+            "names": { "type": "array", "items": { "type": "string" }, "description": "Other names it goes by, as the bank writes them. Deposits are recognized by them." },
+            "email": { "type": "string" },
+            "phone": { "type": "string" },
+            "address": { "type": "string", "description": "The billing address, with its lines apart." },
+            "terms_days": { "type": "integer", "description": "Days it has to pay, when they differ from the company's usual ones." },
+            "tax_exempt": { "type": "boolean", "description": "True when it pays no sales tax. Only when the owner or a certificate says so." },
+            "note": { "type": "string", "description": "A note for the owner. The customer does not see it." }
+        }), &["name"]),
+    },
+    ToolSpec {
+        name: "update_customer",
+        needs: Action::Propose,
+        description: "Change a customer. Give only what changes; the rest stays. An empty text clears a field. Issued invoices keep the name and address they were issued with.",
+        schema: || object(json!({
+            "company_id": company_prop(),
+            "customer_id": { "type": "integer" },
+            "name": { "type": "string" },
+            "names": { "type": "array", "items": { "type": "string" }, "description": "Other names it goes by, as the bank writes them. Deposits are recognized by them. The whole list: it replaces the one there is." },
+            "email": { "type": "string" },
+            "phone": { "type": "string" },
+            "address": { "type": "string", "description": "The billing address, with its lines apart." },
+            "terms_days": { "type": "integer", "description": "Days it has to pay, when they differ from the company's usual ones." },
+            "tax_exempt": { "type": "boolean", "description": "True when it pays no sales tax. Only when the owner or a certificate says so." },
+            "note": { "type": "string", "description": "A note for the owner. The customer does not see it." },
+            "is_active": { "type": "boolean", "description": "False stops offering it for new invoices." }
+        }), &["customer_id"]),
+    },
+    ToolSpec {
+        name: "save_product",
+        needs: Action::Propose,
+        description: "Add a product or service with its price, or change the one with this product_id: then give only what changes. Invoices already written keep their price.",
+        schema: || object(json!({
+            "company_id": company_prop(),
+            "product_id": { "type": "integer", "description": "The product to change. Leave out to add one." },
+            "name": { "type": "string" },
+            "description": { "type": "string", "description": "The text on the invoice line. Without it the name is used." },
+            "unit_price_cents": { "type": "integer", "description": "The price of one, before tax." },
+            "account_id": { "type": "integer", "description": "The income account, when it is not the usual one for invoices. 0 goes back to the usual one." },
+            "tax_rate_id": { "type": "integer", "description": "A tax rate from list_customers. 0 for none." },
+            "is_active": { "type": "boolean", "description": "False stops offering it for new invoices." }
+        }), &[]),
+    },
+    ToolSpec {
+        name: "list_invoices",
+        needs: Action::Read,
+        description: "The invoices the company sent and the drafts, newest first, with what is paid, credited and still owed and how many days late each is. 'owed' adds it up by customer and by how late. State is draft, unpaid, part_paid, paid, credited or void.",
+        schema: || object(json!({ "company_id": company_prop(), "customer_id": { "type": "integer" }, "limit": { "type": "integer", "description": "Default 100." } }), &[]),
+    },
+    ToolSpec {
+        name: "get_invoice",
+        needs: Action::Read,
+        description: "One invoice with its lines, taxes, payments, credit notes, and the deposits not booked yet that may pay it.",
+        schema: || object(json!({ "company_id": company_prop(), "invoice_id": { "type": "integer" } }), &["invoice_id"]),
+    },
+    ToolSpec {
+        name: "draft_invoice",
+        needs: Action::Propose,
+        description: "Write a draft invoice, or replace one you wrote by giving its invoice_id. A draft changes nothing in the books and has no number: the owner reads it and issues it. A line that names a product takes the product's description, price, account and tax unless you give them.",
+        schema: || object(json!({
+            "company_id": company_prop(),
+            "invoice_id": { "type": "integer", "description": "Your earlier draft, to replace." },
+            "customer_id": { "type": "integer" },
+            "issue_date": { "type": "string", "description": "YYYY-MM-DD. Defaults to today." },
+            "due_date": { "type": "string", "description": "YYYY-MM-DD. Leave out to use the customer's or the company's terms." },
+            "reference": { "type": "string", "description": "The customer's order number or the like." },
+            "note": { "type": "string", "description": "A note to the customer, printed on the invoice." },
+            "invoice_lines": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "product_id": { "type": "integer" },
+                        "description": { "type": "string" },
+                        "quantity": { "type": "integer", "description": "In thousandths: 1000 is one, 1500 is one and a half." },
+                        "unit_price_cents": { "type": "integer", "description": "The price of one, before tax." },
+                        "account_id": { "type": "integer", "description": "The income account, when it is not the usual one for invoices." },
+                        "tax_rate_id": { "type": "integer" }
+                    },
+                    "required": ["quantity"],
+                    "additionalProperties": false
+                }
+            }
+        }), &["customer_id", "invoice_lines"]),
+    },
+    ToolSpec {
+        name: "propose_invoice_payment",
+        needs: Action::Propose,
+        description: "Propose that a deposit pays one or more invoices of one customer. Builds the entry for you. What is left over becomes the customer's credit, and needs customer_id only when no invoice is named.",
+        schema: || object(json!({
+            "company_id": company_prop(),
+            "bank_transaction_id": { "type": "integer" },
+            "customer_id": { "type": "integer" },
+            "invoices": {
+                "type": "array",
+                "items": { "type": "object", "properties": { "invoice_id": { "type": "integer" }, "amount_cents": { "type": "integer", "description": "What of the deposit goes to it, positive." } }, "required": ["invoice_id", "amount_cents"], "additionalProperties": false }
+            },
+            "rationale": { "type": "string", "description": format!("What shows that this deposit pays these invoices, besides the amount. {RATIONALE_HELP}") }
+        }), &["bank_transaction_id", "invoices", "rationale"]),
     },
     ToolSpec {
         name: "set_entry_vendor",
@@ -785,6 +905,23 @@ struct Args {
     question_id: Option<u64>,
     names: Option<Vec<String>>,
     vendor_id: Option<i64>,
+    customer_id: Option<i64>,
+    product_id: Option<i64>,
+    tax_rate_id: Option<i64>,
+    unit_price_cents: Option<i64>,
+    description: Option<String>,
+    tax_exempt: Option<bool>,
+    is_active: Option<bool>,
+    phone: Option<String>,
+    invoice_id: Option<i64>,
+    issue_date: Option<NaiveDate>,
+    due_date: Option<NaiveDate>,
+    reference: Option<String>,
+    email: Option<String>,
+    address: Option<String>,
+    terms_days: Option<i64>,
+    invoice_lines: Option<Vec<skutrix_books_store::InvoiceLineDraft>>,
+    invoices: Option<Vec<skutrix_books_store::PaidInvoice>>,
     payee: Option<String>,
     treatment: Option<String>,
     company_id: Option<i64>,
@@ -986,6 +1123,10 @@ impl BooksMcp {
                     let mut value = serde_json::to_value(&line).expect("line serializes");
                     if line.status == "uncategorized" {
                         value["match_candidates"] = serde_json::to_value(store.match_candidates(company, line.id).await?).expect("candidates serialize");
+                        let invoices: Vec<_> = store.invoices_for_deposit(company, line.id, crate::invoicing::today()).await?.into_iter().filter(|i| i.why != "other").collect();
+                        if !invoices.is_empty() {
+                            value["invoice_candidates"] = serde_json::to_value(invoices).expect("candidates serialize");
+                        }
                     }
                     listed.push(value);
                 }
@@ -1298,6 +1439,96 @@ impl BooksMcp {
                 let draft = skutrix_books_store::VendorDraft { name: need(a.name, "name")?, names: a.names.unwrap_or_default(), account_id: a.account_id, ..Default::default() };
                 out(store.add_vendor(actor, self.company(a.company_id).await?, &draft).await?.vendor)
             }
+            "list_customers" => {
+                let company = self.company(a.company_id).await?;
+                let customers: Vec<_> = store.customers(company).await?.into_iter().map(without_tax_id).collect();
+                out(json!({
+                    "customers": customers,
+                    "products": store.products(company).await?,
+                    "tax_rates": store.tax_rates(company).await?.into_iter().filter(|t| t.is_active).collect::<Vec<_>>(),
+                }))
+            }
+            "add_customer" => {
+                let draft = skutrix_books_store::CustomerDraft {
+                    name: need(a.name, "name")?,
+                    names: a.names.unwrap_or_default(),
+                    email: a.email.unwrap_or_default(),
+                    phone: a.phone.unwrap_or_default(),
+                    address: a.address.unwrap_or_default(),
+                    terms_days: a.terms_days,
+                    tax_exempt: a.tax_exempt.unwrap_or_default(),
+                    note: a.note.unwrap_or_default(),
+                    ..Default::default()
+                };
+                out(without_tax_id(store.add_customer(actor, self.company(a.company_id).await?, &draft).await?))
+            }
+            "update_customer" => {
+                let company = self.company(a.company_id).await?;
+                let id = need(a.customer_id, "customer_id")?;
+                let now = store.customer(company, id).await?;
+                let draft = skutrix_books_store::CustomerDraft {
+                    name: a.name.unwrap_or(now.name),
+                    names: a.names.unwrap_or(now.names),
+                    email: a.email.unwrap_or(now.email),
+                    phone: a.phone.unwrap_or(now.phone),
+                    address: a.address.unwrap_or(now.address),
+                    tax_id: now.tax_id,
+                    terms_days: a.terms_days.or(now.terms_days),
+                    tax_exempt: a.tax_exempt.unwrap_or(now.tax_exempt),
+                    note: a.note.unwrap_or(now.note),
+                    is_active: a.is_active.or(Some(now.is_active)),
+                };
+                out(without_tax_id(store.update_customer(actor, company, id, &draft).await?))
+            }
+            "save_product" => {
+                let company = self.company(a.company_id).await?;
+                let chosen = |given: Option<i64>, now: Option<i64>| given.or(now).filter(|id| *id != 0);
+                let draft = match a.product_id {
+                    None => skutrix_books_store::ProductDraft {
+                        name: need(a.name, "name")?,
+                        description: a.description.unwrap_or_default(),
+                        unit_price_cents: need(a.unit_price_cents, "unit_price_cents")?,
+                        account_id: chosen(a.account_id, None),
+                        tax_rate_id: chosen(a.tax_rate_id, None),
+                        is_active: a.is_active,
+                    },
+                    Some(id) => {
+                        let Some(now) = store.products(company).await?.into_iter().find(|p| p.id == id) else { return Err(StoreError::NotFound(format!("product {id}"))) };
+                        skutrix_books_store::ProductDraft {
+                            name: a.name.unwrap_or(now.name),
+                            description: a.description.unwrap_or(now.description),
+                            unit_price_cents: a.unit_price_cents.unwrap_or(now.unit_price_cents),
+                            account_id: chosen(a.account_id, now.account_id),
+                            tax_rate_id: chosen(a.tax_rate_id, now.tax_rate_id),
+                            is_active: a.is_active.or(Some(now.is_active)),
+                        }
+                    }
+                };
+                out(store.save_product(actor, company, a.product_id, &draft).await?)
+            }
+            "list_invoices" => {
+                let company = self.company(a.company_id).await?;
+                let today = crate::invoicing::today();
+                let mut invoices = store.invoices(company, a.customer_id, today).await?;
+                invoices.truncate(limit as usize);
+                out(json!({ "invoices": invoices, "owed": store.owed(company, today).await? }))
+            }
+            "get_invoice" => out(store.invoice(self.company(a.company_id).await?, need(a.invoice_id, "invoice_id")?, crate::invoicing::today()).await?),
+            "draft_invoice" => {
+                let today = crate::invoicing::today();
+                let draft = skutrix_books_store::InvoiceDraft {
+                    customer_id: need(a.customer_id, "customer_id")?,
+                    issue_date: a.issue_date.unwrap_or(today),
+                    due_date: a.due_date,
+                    reference: a.reference.unwrap_or_default(),
+                    note: a.note.unwrap_or_default(),
+                    lines: need(a.invoice_lines, "invoice_lines")?,
+                };
+                out(store.save_invoice_draft(actor, self.company(a.company_id).await?, a.invoice_id, &draft, today).await?)
+            }
+            "propose_invoice_payment" => out(store
+                .propose_invoice_payment(actor, self.company(a.company_id).await?, need(a.bank_transaction_id, "bank_transaction_id")?, a.customer_id, &need(a.invoices, "invoices")?, &need(a.rationale, "rationale")?)
+                .await?),
             "set_entry_vendor" => {
                 let page = store.set_entry_vendor(actor, self.company(a.company_id).await?, need(a.entry_id, "entry_id")?, need(a.vendor_id, "vendor_id")?).await?;
                 out(json!({ "entry_id": page.entry.id, "payee": page.payee, "vendor": page.vendor }))

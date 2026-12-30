@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::connectors::problem;
 use crate::mail::{documents_in, MailAccess, MailReader};
+use crate::mailsend::Smtp;
 use crate::secrets::SecretStore;
 
 /// Mailboxes checked on their own are tried this often.
@@ -67,6 +68,7 @@ pub struct MailboxStatus {
 pub struct Mailboxes {
     secrets: Arc<dyn SecretStore>,
     reader: Arc<dyn MailReader>,
+    pub(crate) smtp: Smtp,
     /// One check at a time: two reading the same mail would offer every file twice.
     busy: Arc<tokio::sync::Mutex<()>>,
 }
@@ -88,8 +90,8 @@ fn password_of(entered: &str) -> StoreResult<String> {
 }
 
 impl Mailboxes {
-    pub fn new(secrets: Arc<dyn SecretStore>, reader: Arc<dyn MailReader>) -> Self {
-        Mailboxes { secrets, reader, busy: Arc::default() }
+    pub fn new(secrets: Arc<dyn SecretStore>, reader: Arc<dyn MailReader>, smtp: Smtp) -> Self {
+        Mailboxes { secrets, reader, smtp, busy: Arc::default() }
     }
 
     pub async fn list(&self, store: &Store, company_id: i64) -> StoreResult<Vec<MailboxStatus>> {
@@ -159,10 +161,15 @@ impl Mailboxes {
         result
     }
 
+    pub(crate) fn password(&self, mailbox: &Mailbox) -> StoreResult<String> {
+        self.secrets
+            .get(&mailbox.secret_ref)
+            .map_err(problem)?
+            .ok_or_else(|| problem("the password is no longer in this computer's secret store; choose Replace password in the mailbox's menu, under Settings, Connections"))
+    }
+
     async fn check_connected(&self, store: &Store, actor: &Actor, mailbox: &Mailbox) -> StoreResult<MailSummary> {
-        let Some(password) = self.secrets.get(&mailbox.secret_ref).map_err(problem)? else {
-            return Err(problem("the password is no longer in this computer's secret store; choose Replace password in the mailbox's menu, under Settings, Connections"));
-        };
+        let password = self.password(mailbox)?;
         let access = MailAccess { host: mailbox.host.clone(), port: mailbox.port as u16, address: mailbox.address.clone(), password };
         let since = NaiveDate::parse_from_str(&mailbox.since, "%Y-%m-%d").map_err(|_| problem("the mailbox has no starting day; connect it again"))?;
         let company = store.company_name(mailbox.company_id).await?;

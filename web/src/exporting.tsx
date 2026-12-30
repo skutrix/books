@@ -4,24 +4,9 @@ import { useState } from 'react'
 import { useBooksFolder } from './booksfolder'
 import { api, downloadExport, type Company, type ExportSummary } from './api'
 import { count, fileSize, period } from './format'
+import { askWhere, saveTo } from './saving'
 import { useNotify } from './undo'
 import { Button, ErrorNote, Facts, Field, Input, Loading, Segmented, SidePanel, Switch } from './ui'
-import { saveFile } from './viewer'
-
-type SaveTarget = { createWritable: () => Promise<{ write: (data: Blob) => Promise<void>; close: () => Promise<void> }> }
-type Picker = (options: { suggestedName: string; types: { description: string; accept: Record<string, string[]> }[] }) => Promise<SaveTarget>
-
-/** Asks where to save, in browsers that can. `null` when the owner changes their mind, `undefined` when the browser cannot ask. */
-async function askWhere(suggestedName: string): Promise<SaveTarget | null | undefined> {
-  const picker = (window as { showSaveFilePicker?: Picker }).showSaveFilePicker
-  if (!picker) return undefined
-  try {
-    return await picker({ suggestedName, types: [{ description: 'Zip file', accept: { 'application/zip': ['.zip'] } }] })
-  } catch (e) {
-    if (e instanceof DOMException && e.name === 'AbortError') return null
-    throw e
-  }
-}
 
 /** Saves a period of the books as one zip: a workbook, a file for QuickBooks, and the supporting files. */
 export function ExportPanel({ company, from: first, to: last, close }: { company: Company; from: string; to: string; close: () => void }) {
@@ -48,16 +33,7 @@ export function ExportPanel({ company, from: first, to: last, close }: { company
       const target = await askWhere(filename)
       if (target === null) return { path: null }
       const blob = await downloadExport(company.id, query)
-      if (target) {
-        const out = await target.createWritable()
-        await out.write(blob)
-        await out.close()
-        return { path: null, told: 'Export saved' }
-      }
-      const url = URL.createObjectURL(blob)
-      saveFile({ url, filename })
-      setTimeout(() => URL.revokeObjectURL(url), 60_000)
-      return { path: null, told: 'Export saved to your downloads' }
+      return { path: null, told: (await saveTo(target, blob, filename)) ? 'Export saved' : 'Export saved to your downloads' }
     },
     onSuccess: ({ path, told }) => {
       if (path) notify(`Export saved to ${path}`, undefined, { label: 'Show in folder', run: () => api('/folder/reveal', { method: 'POST', body: { what: 'export' } }) })

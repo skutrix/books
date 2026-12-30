@@ -11,6 +11,7 @@ import { BalanceCheck } from '../reconcile'
 import { ImportPanel } from '../importing'
 import { LongList, ROW, useLongList } from '../longlist'
 import { filterQuery, RecordFilterBar, useRecordFilter } from '../recordfilter'
+import { PaysInvoice, useCustomers } from '../invoicing'
 import { useRefresh } from '../refresh'
 import { go, goBack, useKept } from '../router'
 import { Statements } from '../statements'
@@ -289,7 +290,7 @@ const describe = (t: BankTransaction) => `${t.name} (${money(t.amount_cents)})`
 function TransactionPanel({ company, bank, txn: t, accounts, close, done }: { company: Company; bank: BankAccount; txn: BankTransaction; accounts: Account[]; close: () => void; done: () => void }) {
   const refresh = useRefresh()
   const notify = useNotify()
-  const [how, setHow] = useState<'categorize' | 'split' | 'link' | 'exclude'>('categorize')
+  const [how, setHow] = useState<'categorize' | 'split' | 'invoice' | 'link' | 'exclude'>('categorize')
   const base = `/companies/${company.id}/bank-transactions`
   const post = (path: string, body?: unknown) => api(`${base}/${path}`, { method: 'POST', body }).finally(refresh)
   const linkAgain = (entryId: number) => post(`${t.id}/match`, { entry_id: entryId, note: 'Linked again after the link was removed' })
@@ -316,6 +317,8 @@ function TransactionPanel({ company, bank, txn: t, accounts, close, done }: { co
   })
   const relink = useMutation({ mutationFn: () => linkAgain(t.unlinked_entry_id!), onSuccess: done })
   const state = STATES[t.status]
+  // Money in can be a customer's, once there are customers.
+  const invoiced = (useCustomers(company).data ?? []).length > 0 && t.amount_cents > 0
   const words = [t.description, t.details].filter(Boolean).join(' · ')
   return (
     <SidePanel title={t.payee || t.name} subtitle={`${day(t.posted_date)} · ${bank.name}`} close={close}>
@@ -380,12 +383,14 @@ function TransactionPanel({ company, bank, txn: t, accounts, close, done }: { co
             options={[
               { value: 'categorize', label: 'Categorize' },
               { value: 'split', label: 'Split' },
+              ...(invoiced ? [{ value: 'invoice' as const, label: 'Pays an invoice' }] : []),
               { value: 'link', label: 'Link to entry' },
               { value: 'exclude', label: 'Exclude' },
             ]}
           />
           {how === 'categorize' && <Categorize company={company} txn={t} accounts={accounts} done={done} />}
           {how === 'split' && <Split company={company} txn={t} accounts={accounts} done={done} />}
+          {how === 'invoice' && <PaysInvoice company={company} txn={t} done={done} />}
           {how === 'link' && <LinkToEntry company={company} txn={t} done={done} />}
           {how === 'exclude' && <Exclude exclude={(reason) => exclude.mutate(reason)} busy={exclude.isPending} error={exclude.error} />}
         </div>

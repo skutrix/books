@@ -36,8 +36,8 @@ pub fn name(books: &BooksExport) -> String {
     format!("{} {what} {} to {}", skutrix_books_core::filing::company_folder(&books.company.name), books.from, books.to)
 }
 
-/// Puts a finished export where the owner chose. An older file of that name is replaced only once this one is whole.
-pub fn save(mut file: File, to: &std::path::Path) -> std::io::Result<()> {
+/// Puts a finished file where the owner chose. An older file of that name is replaced only once this one is whole.
+pub fn save(mut file: impl std::io::Read, to: &std::path::Path) -> std::io::Result<()> {
     let folder = to.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(std::path::Path::new("."));
     let mut beside = tempfile::Builder::new().prefix(".skutrix-books-export-").tempfile_in(folder)?;
     std::io::copy(&mut file, &mut beside)?;

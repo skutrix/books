@@ -150,6 +150,7 @@ impl Store {
         ensure(actor, Action::Administer)?;
         let mailbox = self.mailbox(company_id, id).await?;
         let _guard = self.write.lock().await;
+        sqlx::query("DELETE FROM mail_sending WHERE mailbox_id = ?1").bind(id).execute(&self.pool).await?;
         sqlx::query("DELETE FROM mailbox_messages WHERE mailbox_id = ?1").bind(id).execute(&self.pool).await?;
         sqlx::query("DELETE FROM mailboxes WHERE id = ?1").bind(id).execute(&self.pool).await?;
         Ok(mailbox)

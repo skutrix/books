@@ -33,11 +33,14 @@ sha2 = "0.11.3"
 async-imap = { version = "0.12.0", default-features = false, features = ["runtime-tokio"] }
 native-tls = "0.2.18"
 mail-parser = "1.0.6"
+lettre = { version = "0.11.27", default-features = false, features = ["builder", "native-tls", "smtp-transport"] }
 csv = "1.4.0"
+krilla = { version = "0.8.2", default-features = false, features = ["raster-images"] }
 rust_xlsxwriter = "0.107.0"
 tempfile = "3.27.0"
 tokio-util = { version = "0.7.20", features = ["io"] }
 zip = { version = "9.10.0", default-features = false, features = ["deflate"] }
+skrifa = "0.42.1"
 
 [dev-dependencies]
 flate2 = "1"

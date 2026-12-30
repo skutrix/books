@@ -11,7 +11,7 @@ use reqwest::{Client, StatusCode};
 use serde_json::{json, Value};
 
 fn config(dir: &Path) -> Config {
-    Config { data_dir: dir.to_path_buf(), addr: SocketAddr::from(([127, 0, 0, 1], 0)), web_dir: None, run_harness: false, secrets: None, connectors: None, vendor_feeds: None, mail: None, clis: None, shell: None, releases: None }
+    Config { data_dir: dir.to_path_buf(), addr: SocketAddr::from(([127, 0, 0, 1], 0)), web_dir: None, run_harness: false, secrets: None, connectors: None, vendor_feeds: None, mail: None, smtp: None, clis: None, shell: None, releases: None }
 }
 
 async fn call(running: &Running, token: &str, method: &str, path: &str, body: Option<Value>) -> (StatusCode, Value) {
@@ -315,4 +315,24 @@ async fn an_export_is_saved_where_and_as_the_owner_chooses() {
     assert!(status.is_client_error() && failed["error"].as_str().unwrap().contains("could not be saved"), "{failed}");
     let seen = dialog.1.lock().unwrap().clone();
     assert_eq!((seen[0].as_str(), seen[2].as_str()), ("ask Acme Inc books 2026-01-01 to 2026-03-31.zip", "show For the accountant"));
+}
+
+#[tokio::test]
+async fn an_invoice_is_saved_as_a_pdf_where_the_owner_chooses() {
+    let dir = tempfile::tempdir().unwrap();
+    let chosen = dir.path().join("Globex.pdf");
+    let dialog = std::sync::Arc::new(Dialog(vec![None, Some(chosen.clone())].into(), Default::default()));
+    let running = start(Config { shell: Some(dialog.clone()), ..config(&dir.path().join("books")) }).await.unwrap();
+    let ui = &running.ui_token;
+    let c = call(&running, ui, "POST", "/companies", Some(json!({ "name": "Acme Inc", "entity_type": "c_corp", "tax_basis": "cash" }))).await.1["id"].as_i64().unwrap();
+    let customer = call(&running, ui, "POST", &format!("/companies/{c}/customers"), Some(json!({ "name": "Globex LLC" }))).await.1["id"].clone();
+    let draft = json!({ "customer_id": customer, "issue_date": "2026-01-02", "lines": [{ "description": "Consulting", "quantity": 1000, "unit_price_cents": 10_000 }] });
+    let (status, saved) = call(&running, ui, "POST", &format!("/companies/{c}/invoices"), Some(draft)).await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    let save = format!("/companies/{c}/invoices/{}/pdf/save", saved["id"]);
+    assert_eq!(call(&running, ui, "POST", &save, None).await, (StatusCode::OK, json!({ "path": null })), "the owner changed their mind");
+    let (status, answer) = call(&running, ui, "POST", &save, None).await;
+    assert_eq!((status, answer["path"].as_str()), (StatusCode::OK, chosen.to_str()), "{answer}");
+    assert!(std::fs::read(&chosen).unwrap().starts_with(b"%PDF"));
+    assert_eq!(dialog.1.lock().unwrap()[0], "ask Draft invoice Globex LLC.pdf");
 }

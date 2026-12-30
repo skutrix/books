@@ -56,7 +56,7 @@ An agent adds a file by name from `<data dir>/inbox/`, or sends its content. The
 
 Most vendors send invoices and receipts by email. In Settings, under Connections, the owner connects a mailbox (IMAP, with an app password) and the app collects what is there.
 
-- The mailbox is opened read-only (`EXAMINE`, `BODY.PEEK`): nothing is marked read, moved, deleted or sent.
+- The mailbox is opened read-only (`EXAMINE`, `BODY.PEEK`): nothing is marked read, moved, deleted or sent. Sending invoices is a separate choice (see Invoices).
 - Only messages that a search for attachments or billing words finds are fetched. Attachments (PDF, Word, photographed receipts) and, where a message has none, the message text itself are read by the same rules as any file; only what reads as a financial document is kept, and nothing else leaves a trace in the books.
 - What is kept goes through the usual intake: duplicates are skipped, and each document is attached to its payment where the rules can tell.
 - The password is kept in the operating system's secret store, never in the books, and is sent only to the mail server. Connecting and disconnecting are the owner's; agents can only ask for a check (`check_mailboxes`) and see the documents kept, not the mail.
@@ -197,6 +197,24 @@ To add a platform: add its source as above, then describe it in `PLATFORMS` (`cr
 The Vendors page lists who the company buys from. An entry belongs to a vendor through its payee or, when none is named, the bank's words, compared with the names the vendor goes by. A vendor can have a page where its invoices are, with a note on getting them, which the browser fetch uses. Only the owner sets those.
 
 A vendor with a supported service can be connected so its invoices arrive on their own, daily or on request, by the same route as any document. Microsoft is the first (`crates/server/src/vendorfeeds/microsoft.rs`): an app registration with read access to billing. To add one, implement `DocumentConnector` and list it in `vendorfeeds::standard`.
+
+## Invoices
+
+The Invoices page holds customers, products with prices, sales tax rates, and the invoices the company sends. The rules are in `crates/core/src/invoices.rs`.
+
+- **Draft, then issued.** The owner or an assistant writes a draft, which changes nothing in the books. Only the owner issues it. It then gets the next number, without gaps, and never changes: a mistake is fixed by voiding it or with a credit note, and both keep their numbers.
+- **Assistants** can add and change customers, products and prices, write drafts, and open these pages in the app. Tax rates, the invoice settings, issuing, voiding, credit notes and recorded payments are the owner's. A customer's tax number is not shown to them.
+- **The PDF** is drawn by the app (`crates/server/src/invoicepdf.rs`) with the logo, address, color, payment instructions and small print of the invoice settings, and saved with "Save as PDF". It is kept when the invoice is issued, so every later copy is the same file. Only a payment link that is added later gives the invoice a second PDF, the same but with the link; the first stays on record. The font covers Latin, Greek and Cyrillic; an invoice with other letters is not issued, and the message names the character.
+- **When it counts as income** follows the company's tax basis at the time it is issued. On the cash basis nothing is booked until it is paid; then the payment is divided over the lines' income accounts and sales tax. On the accrual basis it is booked on its date against "Accounts Receivable", and a payment settles that. Sales tax is a liability either way, never income.
+- **Sales tax** is added up for each rate over the whole invoice and rounded once. The owner enters the rates. The app does not know which rate applies where.
+- **Payments.** A deposit whose bank text holds an invoice's number, or its customer's name, pays that invoice by itself when the amount is exactly what is owed and no other invoice fits. A deposit that names a customer or an invoice but does not fit is left for someone to look at, and no rule books it. The same amount alone is never enough: the invoice shows such a deposit, the bank line has "Pays an invoice", and an assistant can propose it. Checks and cash are entered on the invoice, and the bank's line is linked when it comes.
+- **Too much paid** becomes the customer's credit, a liability. It can pay another invoice or go back to the customer.
+- **Credit notes** take something off, line by line, with the tax that belongs to it. What was already paid for it becomes the customer's credit.
+- **Correcting a payment** moves it to other invoices or to another account. One that is not from the bank can be taken off. The entries an invoice rests on cannot be reversed in the journal, because the two would no longer agree.
+- **Owed to you** lists what each customer owes by how late it is and, on the accrual basis, says when the ledger's account differs from the unpaid invoices.
+- **Pay with Stripe** is off until the owner turns it on in the invoice settings, with a second restricted key that can only write Payment Links. The owner then chooses for each invoice whether to add a link, when issuing it or later. The link can be clicked on the PDF. Stripe gets the invoice's number, the company's name and the amount, never the customer. A link takes one payment of what is owed, and is closed when the invoice is paid another way, credited or voided. The payment comes in with the Stripe account's other lines (`crates/server/src/paylinks.rs`) and pays the invoice when it holds the number and the exact amount, so it is not counted as a sale as well. A line that names such an invoice and does not fit, a refund among them, waits for the owner.
+- **Sending by email** is off until the owner turns it on in the invoice settings, for a mailbox that is connected already. The invoice goes over SMTP, always encrypted, with its PDF attached. When the invoice has a payment link, the text offers to pay with it; when it has none, the panel says so and can add one. The owner reads and can change each email before pressing Send; assistants cannot send. The app writes a reminder instead once an invoice that was sent is late. What was sent, to whom and when stays with the invoice. If the mail server gives no answer, the message says to look in the sent mail first (`crates/server/src/mailsend.rs`).
+- The company's own invoice PDFs are turned away as documents, so they are not taken for bills.
 
 ## Agent jobs
 

@@ -5,6 +5,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::net::{SocketAddr, TcpListener};
 use std::sync::{Arc, Mutex};
 
+use skutrix_books_server::mailsend::Smtp;
 use skutrix_books_server::mail::{Imap, MailAccess, MailReader};
 use skutrix_books_server::secrets::{MemorySecrets, SecretStore};
 use skutrix_books_server::{start, Config};
@@ -107,6 +108,7 @@ async fn a_mailbox_is_read_for_documents_without_changing_it() {
         connectors: None,
         vendor_feeds: None,
         mail: Some(Arc::new(Imap::plain_for_tests())),
+        smtp: Some(Smtp::plain_for_tests()),
         clis: None,
         shell: None,
         releases: None,
@@ -284,4 +286,142 @@ fn neither_the_password_nor_the_mail_reaches_an_error_or_the_log() {
     let written = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
     assert!(written.contains("the log is on"));
     assert!(!written.contains("abcdefghijklmnop") && !written.contains("Developer Program"), "{written}");
+}
+
+/// Takes mail from anyone who signs in with the password, and keeps each message as it came.
+fn outgoing_server(taken: Arc<Mutex<Vec<String>>>) -> u16 {
+    use base64::Engine;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let signed_in = base64::engine::general_purpose::STANDARD.encode("\0owner@acme.example\0abcdefghijklmnop");
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { break };
+            let mut lines = BufReader::new(stream.try_clone().unwrap());
+            stream.write_all(b"220 ready\r\n").unwrap();
+            let mut line = String::new();
+            let mut message = String::new();
+            while { line.clear(); lines.read_line(&mut line).unwrap_or(0) > 0 } {
+                let command = line.trim_end();
+                let answer = match command.split([' ', ':']).next().unwrap() {
+                    "EHLO" => "250-ready\r\n250 AUTH PLAIN\r\n",
+                    "AUTH" if command.ends_with(&signed_in) => "235 ok\r\n",
+                    "AUTH" => "535 no\r\n",
+                    "RCPT" if command.contains("nobody@") => "550 there is no such mailbox\r\n",
+                    "MAIL" | "RCPT" => {
+                        message.push_str(&line);
+                        "250 ok\r\n"
+                    }
+                    "DATA" => {
+                        stream.write_all(b"354 go on\r\n").unwrap();
+                        while { line.clear(); lines.read_line(&mut line).unwrap() > 0 && line != ".\r\n" } {
+                            message.push_str(&line);
+                        }
+                        taken.lock().unwrap().push(std::mem::take(&mut message));
+                        "250 taken\r\n"
+                    }
+                    "QUIT" => "221 bye\r\n",
+                    _ => "250 ok\r\n",
+                };
+                if stream.write_all(answer.as_bytes()).is_err() {
+                    break;
+                }
+            }
+        }
+    });
+    port
+}
+
+#[tokio::test]
+async fn an_issued_invoice_is_sent_by_the_owner_once_sending_is_turned_on() {
+    let incoming = mail_server(Mail::default(), Arc::default(), Trouble::default());
+    let taken = Arc::new(Mutex::new(Vec::new()));
+    let port = outgoing_server(taken.clone());
+    let dir = tempfile::tempdir().unwrap();
+    let secrets = Arc::new(MemorySecrets::default());
+    let config = Config {
+        data_dir: dir.path().to_path_buf(),
+        addr: SocketAddr::from(([127, 0, 0, 1], 0)),
+        web_dir: None,
+        run_harness: false,
+        secrets: Some(secrets.clone()),
+        connectors: None,
+        vendor_feeds: None,
+        mail: Some(Arc::new(Imap::plain_for_tests())),
+        smtp: Some(Smtp::plain_for_tests()),
+        clis: None,
+        shell: None,
+        releases: None,
+    };
+    let running = start(config).await.unwrap();
+    let client = Client::new();
+    let call = async |token: &str, method: &str, path: String, body: Value| {
+        let request = client.request(method.parse().unwrap(), format!("http://{}/api{path}", running.addr)).bearer_auth(token);
+        let response = if method == "GET" { request } else { request.json(&body) }.send().await.unwrap();
+        (response.status(), response.json::<Value>().await.unwrap_or(Value::Null))
+    };
+    let ui = running.ui_token.clone();
+    let (_, company) = call(&ui, "POST", "/companies".into(), json!({ "name": "Acme Inc", "entity_type": "c_corp", "tax_basis": "cash" })).await;
+    let base = format!("/companies/{}", company["id"]);
+    let (_, maker) = call(&ui, "POST", "/tokens".into(), json!({ "role": "maker", "label": "maker" })).await;
+    let maker = maker["token"].as_str().unwrap().to_string();
+    let (_, customer) = call(&ui, "POST", format!("{base}/customers"), json!({ "name": "Globex LLC", "email": "pay@globex.example" })).await;
+    let draft = json!({ "customer_id": customer["id"], "issue_date": "2026-01-02", "lines": [{ "description": "Consulting", "quantity": 1000, "unit_price_cents": 50_000 }] });
+    let (_, invoice) = call(&ui, "POST", format!("{base}/invoices"), draft).await;
+    let email = format!("{base}/invoices/{}/email", invoice["id"]);
+    assert!(call(&ui, "GET", email.clone(), Value::Null).await.1["error"].as_str().unwrap().contains("issue the invoice"));
+    call(&ui, "POST", format!("{base}/invoices/{}/issue", invoice["id"]), json!({})).await;
+
+    let (_, letter) = call(&ui, "GET", email.clone(), Value::Null).await;
+    assert_eq!((&letter["to"], &letter["subject"]), (&json!("pay@globex.example"), &json!("Invoice INV-1001 from Acme Inc")));
+    let to_send = json!({ "to": letter["to"], "subject": letter["subject"], "body": letter["body"] });
+    assert!(call(&ui, "POST", email.clone(), to_send.clone()).await.1["error"].as_str().unwrap().contains("not turned on"));
+
+    // Turning it on tries the password and sends nothing. Only the owner may.
+    let (_, mailbox) = call(&ui, "POST", format!("{base}/mailboxes"), json!({ "address": "owner@acme.example", "password": PASSWORD, "host": "127.0.0.1", "port": incoming })).await;
+    let on = json!({ "mailbox_id": mailbox["id"], "host": "127.0.0.1", "port": port });
+    let sending = format!("{base}/invoice-mail");
+    assert_eq!(call(&maker, "POST", sending.clone(), on.clone()).await.0, StatusCode::FORBIDDEN);
+    let kept = secrets.get(&secrets.names()[0]).unwrap().unwrap();
+    secrets.set(&secrets.names()[0], "another").unwrap();
+    let (_, refused) = call(&ui, "POST", sending.clone(), on.clone()).await;
+    assert!(refused["error"].as_str().unwrap().contains("did not accept the password") && !refused.to_string().contains("another"), "{refused}");
+    secrets.set(&secrets.names()[0], &kept).unwrap();
+    let (status, setup) = call(&ui, "POST", sending.clone(), on).await;
+    assert_eq!((status, &setup["sending"]["address"]), (StatusCode::OK, &json!("owner@acme.example")), "{setup}");
+    assert!(taken.lock().unwrap().is_empty());
+
+    // An assistant cannot send, and what the mail server refuses is not recorded as sent.
+    assert_eq!(call(&maker, "POST", email.clone(), to_send.clone()).await.0, StatusCode::FORBIDDEN);
+    for (to, says) in [("nobody@globex.example", "no such mailbox"), ("not an address", "name@example.com"), ("", "address")] {
+        let mut wrong = to_send.clone();
+        wrong["to"] = json!(to);
+        let (status, refused) = call(&ui, "POST", email.clone(), wrong).await;
+        assert!(status != StatusCode::OK && refused["error"].as_str().unwrap().contains(says), "{refused}");
+    }
+    assert!(taken.lock().unwrap().is_empty());
+
+    let mut both = to_send.clone();
+    both["to"] = json!("pay@globex.example; books@globex.example");
+    both["subject"] = json!("Your invoice\r\nBcc: someone@else.example");
+    both["copy"] = json!(true);
+    let (status, sent) = call(&ui, "POST", email.clone(), both).await;
+    assert_eq!(status, StatusCode::OK, "{sent}");
+    assert_eq!((sent["emails"].as_array().unwrap().len(), &sent["emails"][0]["recipients"]), (1, &json!("pay@globex.example, books@globex.example")));
+    let raw = taken.lock().unwrap()[0].clone();
+    let recipients: Vec<&str> = raw.lines().filter(|l| l.starts_with("RCPT")).collect();
+    assert_eq!(recipients.len(), 3, "{recipients:?}");
+    assert!(!raw.lines().any(|l| l.starts_with("Bcc:")), "a subject adds no recipient, and the copy is not told");
+    let parsed = mail_parser::MessageParser::default().parse(raw.split_once("From:").map(|(_, rest)| format!("From:{rest}")).unwrap().as_bytes()).unwrap().into_owned();
+    assert_eq!(parsed.from().unwrap().first().unwrap().name(), Some("Acme Inc"));
+    assert!(parsed.body_text(0).unwrap().contains("$500.00 is due by"));
+    let pdf = parsed.attachments().next().unwrap();
+    assert!(pdf.decoded().starts_with(b"%PDF"));
+
+    // The next one is a reminder, because the invoice is late.
+    assert!(call(&ui, "GET", email.clone(), Value::Null).await.1["subject"].as_str().unwrap().starts_with("Reminder"));
+    // Forgetting the mailbox ends sending from it. What was sent stays on record.
+    call(&ui, "POST", format!("{base}/mailboxes/{}/disconnect", mailbox["id"]), json!({})).await;
+    assert_eq!(call(&ui, "GET", sending, Value::Null).await.1, json!({ "sending": null, "mailboxes": [] }));
+    assert_eq!(call(&ui, "GET", format!("{base}/invoices/{}", invoice["id"]), Value::Null).await.1["emails"].as_array().unwrap().len(), 1);
 }

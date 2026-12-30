@@ -159,11 +159,11 @@ fn invalid<T>(message: impl Into<String>) -> StoreResult<T> {
     Err(CoreError::Invalid(message.into()).into())
 }
 
-fn parse_day(text: &str) -> StoreResult<NaiveDate> {
+pub(crate) fn parse_day(text: &str) -> StoreResult<NaiveDate> {
     NaiveDate::parse_from_str(text, "%Y-%m-%d").map_err(|e| CoreError::Invalid(format!("stored date: {e}")).into())
 }
 
-async fn locked_through(conn: &mut SqliteConnection, company_id: i64) -> StoreResult<Option<String>> {
+pub(crate) async fn locked_through(conn: &mut SqliteConnection, company_id: i64) -> StoreResult<Option<String>> {
     Ok(sqlx::query_scalar("SELECT locked_through FROM companies WHERE id = ?1").bind(company_id).fetch_one(&mut *conn).await?)
 }
 
@@ -210,8 +210,12 @@ async fn book_lines(conn: &mut SqliteConnection, company_id: i64) -> StoreResult
     .await?;
     let account_for = |bank: i64, role: PlatformRole| chosen.iter().find(|c| c.0 == bank && c.1 == role.as_str()).map(|c| c.2);
     let locked = locked_through(conn, company_id).await?;
+    let of_invoices = crate::payments::linked_lines(conn, company_id).await?;
     let mut posted = 0;
     for (id, date, amount, description, ledger_account, name, kind, bank, tax, tax_role) in lines {
+        if of_invoices.contains(&id) {
+            continue;
+        }
         let Some(role) = LineKind::parse(&kind).and_then(platforms::role_for) else { continue };
         // Refunds come off sales unless they have an account of their own.
         let account = account_for(bank, role).or_else(|| if role == PlatformRole::Refunds { account_for(bank, PlatformRole::Sales) } else { None });
@@ -347,13 +351,14 @@ pub(crate) async fn settle_lines(conn: &mut SqliteConnection, company_id: i64) -
         // A payout just booked from the bank's line is the same money as the platform's own payout line.
         matched += crate::reconcile::auto_match_company(conn, company_id).await?;
     }
+    let of_invoices = crate::payments::settle_deposits(conn, company_id).await?;
     let by_rule = crate::bank::apply_rules(conn, company_id).await?;
     propose_tax_corrections(conn, company_id).await?;
-    Ok((matched, on_platforms + by_rule))
+    Ok((matched, on_platforms + of_invoices + by_rule))
 }
 
 /// The books' account that suits a need best, by its name.
-fn existing<'a>(accounts: &'a [Account], need: &AccountNeed, taken: &[i64]) -> Option<&'a Account> {
+pub(crate) fn existing<'a>(accounts: &'a [Account], need: &AccountNeed, taken: &[i64]) -> Option<&'a Account> {
     accounts
         .iter()
         .filter(|a| a.is_active && !taken.contains(&a.id) && need.kinds.iter().any(|k| k.as_str() == a.kind))
@@ -362,7 +367,7 @@ fn existing<'a>(accounts: &'a [Account], need: &AccountNeed, taken: &[i64]) -> O
         .map(|(_, a)| a)
 }
 
-fn new_account(need: &AccountNeed, codes: &mut Vec<String>) -> AccountDraft {
+pub(crate) fn new_account(need: &AccountNeed, codes: &mut Vec<String>) -> AccountDraft {
     let mut code = need.code_from;
     while codes.contains(&code.to_string()) {
         code += 10;

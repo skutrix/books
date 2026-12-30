@@ -3,6 +3,7 @@
 import { execSync } from 'node:child_process'
 import { readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { crc32, deflateRawSync } from 'node:zlib'
 
 const run = (program, args) => execSync([program, ...args].join(' '), { encoding: 'utf8', maxBuffer: 1 << 28 })
@@ -34,6 +35,9 @@ function pages() {
     p.paths.map((dir, i) => ({ name: p.name, version: p.versions[i] ?? p.versions[0], licence: p.license, by: p.author ?? '', from: p.homepage ?? '', dir })),
   )
 }
+
+/** The letters in the invoices the app makes. */
+const FONT = { name: 'Noto Sans', version: '2.015', licence: 'OFL-1.1', by: 'The Noto Project Authors', from: 'https://github.com/notofonts/latin-greek-cyrillic', dir: fileURLToPath(new URL('../crates/server/assets/noto-sans', import.meta.url)) }
 
 function texts(dir) {
   const files = readdirSync(dir, { withFileTypes: true })
@@ -70,7 +74,7 @@ function zip(name, text) {
   return Buffer.concat([local, entry, end])
 }
 
-const all = [...crates(), ...pages()].sort((a, b) => a.name.localeCompare(b.name))
+const all = [...crates(), ...pages(), FONT].sort((a, b) => a.name.localeCompare(b.name))
 const byLicence = new Map()
 const missing = []
 for (const p of all) {

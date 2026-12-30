@@ -107,6 +107,22 @@ async fn insert_match(conn: &mut SqliteConnection, txn_id: i64, entry_id: i64, b
     Ok(())
 }
 
+/// Takes an entry that is about to be reversed off the bank lines linked to it, so that they can be booked again.
+/// The removed links are kept on record.
+pub(crate) async fn unlink_entry(conn: &mut SqliteConnection, actor: &Actor, entry_id: i64) -> StoreResult<()> {
+    sqlx::query(
+        "INSERT INTO bank_match_removals (bank_transaction_id, entry_id, note, removed_by, removed_at)
+         SELECT bank_transaction_id, entry_id, note, ?2, ?3 FROM bank_matches WHERE entry_id = ?1",
+    )
+    .bind(entry_id)
+    .bind(actor.token_id)
+    .bind(now())
+    .execute(&mut *conn)
+    .await?;
+    sqlx::query("DELETE FROM bank_matches WHERE entry_id = ?1").bind(entry_id).execute(conn).await?;
+    Ok(())
+}
+
 /// Whether a line of this kind can be the same money as an entry: on a payment platform a payout is a
 /// transfer to the bank and a sale, fee, refund or tax never is, however equal the amounts.
 fn same_sort(kind: Option<&str>, transfer: bool) -> bool {

@@ -4,10 +4,14 @@ use skutrix_books_core::bankcsv::CsvOptions;
 use skutrix_books_core::ledger::{EntryDraft, LineDraft, SplitPart};
 use skutrix_books_core::question::{Choice, Question};
 use skutrix_books_core::rules::RuleDraft;
-use skutrix_books_core::{Actor, EntityType, ProposalStatus, Role, TaxBasis};
+use skutrix_books_core::invoices::InvoiceState;
+use skutrix_books_core::{Actor, EntityType, ProposalKind, ProposalStatus, Role, TaxBasis};
 use chrono::NaiveDate;
 
-use crate::{Description, DocumentFilter, EvidenceTarget, NewDocument, RegisterFilter, Store, StoreError, TokenRequest};
+use crate::{
+    CreditLine, CreditNoteDraft, CreditUse, Customer, CustomerDraft, Description, DocumentFilter, EvidenceTarget, InvoiceDraft, InvoiceLineDraft, InvoicePage, NewDocument, PaidInvoice, PaperOf, PaymentChange,
+    PaymentDraft, ProductDraft, RefundDraft, RegisterFilter, Store, StoreError, StoreResult, TaxRateDraft, TokenRequest,
+};
 
 const CSV: &str = "Date,Description,Amount,Reference\n\
 01/05/2026,CLOUDFLARE INC,-25.00,R1\n\
@@ -2677,4 +2681,599 @@ async fn vendors_gather_their_expenses_by_name() {
     assert!(is_forbidden(&f.store.remove_vendor(&f.maker, f.company, id).await.unwrap_err()));
     f.store.remove_vendor(&f.human, f.company, id).await.unwrap();
     assert!(f.store.vendors(f.company).await.unwrap().vendors.is_empty());
+}
+
+/// Books with one customer, a product and a tax rate, on either basis.
+struct Billing {
+    f: Fixture,
+    customer: i64,
+    tax: i64,
+}
+
+const TODAY: &str = "2026-03-31";
+
+impl Billing {
+    async fn new(basis: TaxBasis) -> Self {
+        let mut f = fixture().await;
+        if basis == TaxBasis::Accrual {
+            f.company = f.store.create_company(&f.human, "Acme Two Inc", EntityType::CCorp, basis).await.unwrap().id;
+            f.checking = f.account("1000").await;
+            f.sales = f.account("4900").await;
+            f.bank = f.store.create_bank_account(&f.human, f.company, "Second Checking", "Example Bank", f.checking).await.unwrap().id;
+        }
+        let customer = f.store.add_customer(&f.human, f.company, &CustomerDraft { name: "Globex LLC".into(), names: vec!["GLBX PAYMENTS".into()], ..Default::default() }).await.unwrap().id;
+        let tax = f.store.save_tax_rate(&f.human, f.company, None, &TaxRateDraft { name: "State".into(), rate_ppm: 100_000, is_active: None }).await.unwrap().id;
+        Billing { f, customer, tax }
+    }
+
+    fn line(&self, cents: i64, account_id: Option<i64>, taxed: bool) -> InvoiceLineDraft {
+        InvoiceLineDraft { product_id: None, description: "Consulting".into(), quantity: 1000, unit_price_cents: Some(cents), account_id, tax_rate_id: taxed.then_some(self.tax) }
+    }
+
+    async fn draft(&self, date: &str, lines: Vec<InvoiceLineDraft>) -> i64 {
+        let draft = InvoiceDraft { customer_id: self.customer, issue_date: day(date), due_date: None, reference: String::new(), note: String::new(), lines };
+        self.f.store.save_invoice_draft(&self.f.human, self.f.company, None, &draft, day(TODAY)).await.unwrap().invoice.id
+    }
+
+    async fn issued(&self, date: &str, lines: Vec<InvoiceLineDraft>) -> InvoicePage {
+        let id = self.draft(date, lines).await;
+        self.f.store.issue_invoice(&self.f.human, self.f.company, id, day(TODAY)).await.unwrap()
+    }
+
+    async fn page(&self, id: i64) -> InvoicePage {
+        self.f.store.invoice(self.f.company, id, day(TODAY)).await.unwrap()
+    }
+
+    /// The accounts that are not at zero, by name, with a debit positive.
+    async fn balances(&self) -> Vec<(String, i64)> {
+        self.f.store.trial_balance(self.f.company, None).await.unwrap().into_iter().filter(|r| r.balance_cents != 0).map(|r| (r.name, r.balance_cents)).collect()
+    }
+
+    async fn pay(&self, date: &str, cents: i64, invoices: &[(i64, i64)]) -> StoreResult<()> {
+        let invoices = invoices.iter().map(|(invoice_id, amount_cents)| PaidInvoice { invoice_id: *invoice_id, amount_cents: *amount_cents }).collect();
+        let draft = PaymentDraft { customer_id: Some(self.customer), bank_transaction_id: None, date: Some(day(date)), amount_cents: Some(cents), account_id: Some(self.f.checking), note: String::new(), invoices };
+        self.f.store.record_invoice_payment(&self.f.human, self.f.company, &draft).await
+    }
+
+    async fn credit(&self, invoice: &InvoicePage, cents: &[(usize, i64)]) -> StoreResult<InvoicePage> {
+        let lines = cents.iter().map(|(line, cents)| CreditLine { invoice_line_id: invoice.lines[*line].id, amount_cents: *cents }).collect();
+        let draft = CreditNoteDraft { issue_date: day("2026-03-20"), reason: "Not delivered".into(), lines };
+        self.f.store.issue_credit_note(&self.f.human, self.f.company, invoice.invoice.id, &draft, day(TODAY)).await
+    }
+
+    async fn deposit(&self, lines: &str) {
+        let csv = format!("Date,Description,Amount,Reference\n{lines}");
+        self.f.store.import_bank_csv(&self.f.maker, self.f.company, self.f.bank, "march.csv", &csv, &CsvOptions::default()).await.unwrap();
+    }
+
+    async fn customer(&self) -> Customer {
+        self.f.store.customer(self.f.company, self.customer).await.unwrap()
+    }
+}
+
+fn named(balances: &[(&str, i64)]) -> Vec<(String, i64)> {
+    balances.iter().map(|(name, cents)| (name.to_string(), *cents)).collect()
+}
+
+#[tokio::test]
+async fn trying_a_draft_works_it_out_and_keeps_nothing() {
+    let b = Billing::new(TaxBasis::Cash).await;
+    let draft = InvoiceDraft { customer_id: b.customer, issue_date: day("2026-03-01"), due_date: None, reference: String::new(), note: String::new(), lines: vec![b.line(100_000, None, true)] };
+    let tried = b.f.store.try_invoice_draft(&b.f.human, b.f.company, &draft, day(TODAY)).await.unwrap();
+    assert_eq!((tried.net_cents, tried.tax_cents, tried.invoice.total_cents, tried.lines[0].amount_cents), (100_000, 10_000, 110_000, 100_000));
+    assert!(b.f.store.invoices(b.f.company, None, day(TODAY)).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn accrual_books_count_an_invoice_when_it_is_issued_and_cash_books_when_it_is_paid() {
+    let accrual = Billing::new(TaxBasis::Accrual).await;
+    let invoice = accrual.issued("2026-03-01", vec![accrual.line(100_000, None, true)]).await;
+    assert_eq!((invoice.invoice.number.as_deref(), invoice.invoice.total_cents), (Some("INV-1001"), 110_000));
+    assert_eq!(accrual.balances().await, named(&[("Accounts Receivable", 110_000), ("Sales tax payable", -10_000), ("Sales - Invoices", -100_000)]));
+    accrual.pay("2026-03-10", 110_000, &[(invoice.invoice.id, 110_000)]).await.unwrap();
+    assert_eq!(accrual.balances().await, named(&[("Checking", 110_000), ("Sales tax payable", -10_000), ("Sales - Invoices", -100_000)]));
+
+    let cash = Billing::new(TaxBasis::Cash).await;
+    let invoice = cash.issued("2026-03-01", vec![cash.line(100_000, None, true)]).await;
+    assert!(cash.balances().await.is_empty() && invoice.entry_id.is_none());
+    assert_eq!(cash.f.store.owed(cash.f.company, day(TODAY)).await.unwrap().total_cents, 110_000);
+    cash.pay("2026-03-10", 55_000, &[(invoice.invoice.id, 55_000)]).await.unwrap();
+    assert_eq!(cash.balances().await, named(&[("Checking", 55_000), ("Sales tax payable", -5_000), ("Sales - Invoices", -50_000)]));
+    assert_eq!(cash.page(invoice.invoice.id).await.invoice.state, InvoiceState::PartPaid);
+    cash.pay("2026-03-12", 55_000, &[(invoice.invoice.id, 55_000)]).await.unwrap();
+    assert_eq!(cash.balances().await, named(&[("Checking", 110_000), ("Sales tax payable", -10_000), ("Sales - Invoices", -100_000)]));
+    assert_eq!(cash.page(invoice.invoice.id).await.invoice.state, InvoiceState::Paid);
+}
+
+#[tokio::test]
+async fn invoice_numbers_follow_each_other_and_a_void_one_keeps_its_own() {
+    let b = Billing::new(TaxBasis::Accrual).await;
+    let first = b.issued("2026-03-01", vec![b.line(1_000, None, false)]).await;
+    let void = b.f.store.void_invoice(&b.f.human, b.f.company, first.invoice.id, "Wrong customer", day(TODAY)).await.unwrap();
+    assert_eq!((void.invoice.state, void.invoice.owed_cents, void.invoice.number.as_deref()), (InvoiceState::Void, 0, Some("INV-1001")));
+    assert!(b.balances().await.is_empty());
+    assert!(b.f.store.void_invoice(&b.f.human, b.f.company, first.invoice.id, "Again", day(TODAY)).await.is_err());
+    let second = b.issued("2026-03-02", vec![b.line(1_000, None, false)]).await;
+    assert_eq!(second.invoice.number.as_deref(), Some("INV-1002"));
+    // The first number cannot be changed once it is taken.
+    let mut settings = b.f.store.invoice_setup(b.f.company).await.unwrap().settings;
+    settings.first_number = 5;
+    assert!(b.f.store.set_invoice_settings(&b.f.human, b.f.company, &settings).await.is_err());
+}
+
+#[tokio::test]
+async fn an_issued_invoice_cannot_be_edited_or_deleted() {
+    let b = Billing::new(TaxBasis::Cash).await;
+    let id = b.issued("2026-03-01", vec![b.line(1_000, None, false)]).await.invoice.id;
+    let draft = InvoiceDraft { customer_id: b.customer, issue_date: day("2026-03-01"), due_date: None, reference: String::new(), note: String::new(), lines: vec![b.line(2_000, None, false)] };
+    assert!(b.f.store.save_invoice_draft(&b.f.human, b.f.company, Some(id), &draft, day(TODAY)).await.is_err());
+    assert!(b.f.store.delete_invoice_draft(&b.f.human, b.f.company, id).await.is_err());
+    // Nor below the application.
+    for sql in [
+        "UPDATE invoices SET total_cents = 1, net_cents = 1",
+        "UPDATE invoices SET note = 'x'",
+        "DELETE FROM invoices",
+        "UPDATE invoice_lines SET amount_cents = 1",
+        "DELETE FROM invoice_lines",
+        "INSERT INTO invoice_lines (invoice_id, line_no, description, quantity, unit_price_cents, amount_cents) SELECT id, 9, 'x', 1, 1, 1 FROM invoices",
+    ] {
+        assert!(sqlx::query(sql).execute(&b.f.store.pool).await.is_err(), "{sql}");
+    }
+    // The customer moves on; the invoice says what it said.
+    let moved = CustomerDraft { name: "Initech".into(), ..Default::default() };
+    b.f.store.update_customer(&b.f.human, b.f.company, b.customer, &moved).await.unwrap();
+    assert_eq!(b.f.store.paper(b.f.company, PaperOf::Invoice(id)).await.unwrap().bill_to.name, "Globex LLC");
+}
+
+#[tokio::test]
+async fn assistants_draft_invoices_and_only_the_owner_issues_them() {
+    let b = Billing::new(TaxBasis::Cash).await;
+    let draft = InvoiceDraft { customer_id: b.customer, issue_date: day("2026-03-01"), due_date: None, reference: String::new(), note: String::new(), lines: vec![b.line(1_000, None, false)] };
+    let (s, c) = (&b.f.store, b.f.company);
+    let page = s.save_invoice_draft(&b.f.maker, c, None, &draft, day(TODAY)).await.unwrap();
+    assert_eq!((page.invoice.state, page.invoice.due_date.as_str()), (InvoiceState::Draft, "2026-03-31"));
+    let id = page.invoice.id;
+    assert!(is_forbidden(&s.save_invoice_draft(&b.f.reviewer, c, None, &draft, day(TODAY)).await.unwrap_err()));
+    assert!(is_forbidden(&s.issue_invoice(&b.f.maker, c, id, day(TODAY)).await.unwrap_err()));
+    assert!(is_forbidden(&s.delete_invoice_draft(&b.f.maker, c, id).await.unwrap_err()));
+    // An assistant changes its own drafts and nobody else's.
+    assert!(s.save_invoice_draft(&b.f.maker, c, Some(id), &draft, day(TODAY)).await.is_ok());
+    let owners = b.draft("2026-03-01", vec![b.line(1_000, None, false)]).await;
+    assert!(is_forbidden(&s.save_invoice_draft(&b.f.maker, c, Some(owners), &draft, day(TODAY)).await.unwrap_err()));
+    s.issue_invoice(&b.f.human, c, id, day(TODAY)).await.unwrap();
+    let pay = PaymentDraft { customer_id: None, bank_transaction_id: None, date: Some(day("2026-03-02")), amount_cents: Some(1_000), account_id: Some(b.f.checking), note: String::new(), invoices: vec![PaidInvoice { invoice_id: id, amount_cents: 1_000 }] };
+    assert!(is_forbidden(&s.record_invoice_payment(&b.f.maker, c, &pay).await.unwrap_err()));
+    assert!(is_forbidden(&s.void_invoice(&b.f.maker, c, id, "x", day(TODAY)).await.unwrap_err()));
+}
+
+#[tokio::test]
+async fn a_deposit_that_names_the_customer_and_the_amount_pays_the_invoice() {
+    for basis in [TaxBasis::Cash, TaxBasis::Accrual] {
+        let b = Billing::new(basis).await;
+        let invoice = b.issued("2026-03-01", vec![b.line(50_000, None, false)]).await.invoice.id;
+        b.deposit("03/05/2026,ACH CREDIT GLOBEX,500.00,R1\n").await;
+        let page = b.page(invoice).await;
+        assert_eq!((page.invoice.state, page.payments.len(), page.payments[0].from_bank), (InvoiceState::Paid, 1, true));
+        assert_eq!(b.balances().await, named(&[("Checking", 50_000), ("Sales - Invoices", -50_000)]));
+        assert_eq!(b.f.store.bank_transactions(b.f.company, None, 10).await.unwrap()[0].status, "posted");
+        assert!(b.f.store.verify_chain(b.f.company).await.unwrap().ok);
+    }
+}
+
+#[tokio::test]
+async fn a_deposit_waiting_at_the_bank_pays_the_invoice_once_that_is_issued() {
+    let b = Billing::new(TaxBasis::Cash).await;
+    b.deposit("03/05/2026,ACH CREDIT INV1001 THANK YOU,500.00,R1\n").await;
+    let page = b.issued("2026-03-01", vec![b.line(50_000, None, false)]).await;
+    assert_eq!(page.invoice.state, InvoiceState::Paid);
+}
+
+#[tokio::test]
+async fn a_deposit_that_leaves_doubt_waits_for_someone_and_no_rule_books_it() {
+    let b = Billing::new(TaxBasis::Cash).await;
+    let rule = RuleDraft { pattern: "GLOBEX".into(), account_id: b.f.sales, memo: String::new() };
+    let p = b.f.store.propose_rule(&b.f.maker, b.f.company, &rule, "They always buy this").await.unwrap().proposal.id;
+    b.f.store.approve_proposal(&b.f.reviewer, p, "").await.unwrap();
+    let two = [b.issued("2026-03-01", vec![b.line(50_000, None, false)]).await.invoice.id, b.issued("2026-03-02", vec![b.line(50_000, None, false)]).await.invoice.id];
+    // Two invoices fit the first, none the second. The third has only the amount in common. The fourth came before any invoice.
+    b.deposit("03/05/2026,ACH CREDIT GLOBEX,500.00,R1\n03/06/2026,ACH CREDIT GLOBEX,123.00,R2\n03/07/2026,ACH CREDIT SOMEONE,500.00,R3\n02/01/2026,ACH CREDIT GLOBEX,500.00,R4\n").await;
+    for id in two {
+        assert_eq!(b.page(id).await.invoice.state, InvoiceState::Unpaid);
+    }
+    let lines = b.f.store.bank_transactions(b.f.company, None, 10).await.unwrap();
+    let status: Vec<(&str, &str)> = lines.iter().map(|l| (l.posted_date.as_str(), l.status.as_str())).collect();
+    assert_eq!(status, [("2026-03-07", "uncategorized"), ("2026-03-06", "uncategorized"), ("2026-03-05", "uncategorized"), ("2026-02-01", "posted")]);
+    // Both are offered, the ones that fit first.
+    let offered = b.f.store.invoices_for_deposit(b.f.company, lines[2].id, day(TODAY)).await.unwrap();
+    assert_eq!(offered.iter().map(|o| o.why).collect::<Vec<_>>(), ["name", "name"]);
+    assert_eq!(b.page(two[0]).await.deposits.iter().map(|d| d.why).collect::<Vec<_>>(), ["name", "name", "amount"]);
+}
+
+#[tokio::test]
+async fn a_proposed_invoice_payment_is_posted_by_a_reviewer_exactly_as_it_was_proposed() {
+    let b = Billing::new(TaxBasis::Cash).await;
+    let invoice = b.issued("2026-03-01", vec![b.line(100_000, None, true)]).await.invoice.id;
+    b.deposit("03/05/2026,WIRE IN,300.00,R1\n").await;
+    let line = txn_id(&b.f, "WIRE IN").await;
+    let part = [PaidInvoice { invoice_id: invoice, amount_cents: 30_000 }];
+    let (s, c) = (&b.f.store, b.f.company);
+    let first = s.propose_invoice_payment(&b.f.maker, c, line, None, &part, "The owner said this wire is from Globex").await.unwrap().proposal.id;
+    assert!(is_forbidden(&s.approve_proposal(&b.f.maker, first, "").await.unwrap_err()));
+    s.approve_proposal(&b.f.reviewer, first, "").await.unwrap();
+    let page = b.page(invoice).await;
+    assert_eq!((page.invoice.paid_cents, page.payments[0].from_bank), (30_000, true));
+
+    // The owner records another payment in the meantime, so what was proposed is more than is still owed.
+    b.deposit("03/06/2026,SECOND WIRE,300.00,R3\n").await;
+    let line = txn_id(&b.f, "SECOND WIRE").await;
+    let second = s.propose_invoice_payment(&b.f.maker, c, line, None, &part, "The owner said this wire is from Globex").await.unwrap().proposal.id;
+    b.pay("2026-03-06", 60_000, &[(invoice, 60_000)]).await.unwrap();
+    assert!(matches!(s.approve_proposal(&b.f.reviewer, second, "").await, Err(StoreError::Conflict(_))));
+    assert_eq!(b.page(invoice).await.invoice.paid_cents, 90_000);
+
+    // An entry that says it pays an invoice but books something else is refused.
+    b.deposit("03/08/2026,WIRE IN AGAIN,100.00,R2\n").await;
+    let line = txn_id(&b.f, "WIRE IN AGAIN").await;
+    let payload = serde_json::json!({
+        "entry_date": "2026-03-08", "memo": "x",
+        "lines": [{ "account_id": b.f.checking, "amount_cents": 10_000 }, { "account_id": b.f.sales, "amount_cents": -10_000 }],
+        "customer_payment": { "customer_id": b.customer, "invoices": [{ "invoice_id": invoice, "amount_cents": 10_000 }] },
+    });
+    assert!(s.propose(&b.f.maker, c, ProposalKind::JournalEntry, payload, "x", Some(line)).await.is_err());
+}
+
+#[tokio::test]
+async fn more_than_is_owed_becomes_the_customers_credit_and_can_be_used_or_paid_back() {
+    let b = Billing::new(TaxBasis::Cash).await;
+    let first = b.issued("2026-03-01", vec![b.line(10_000, None, false)]).await.invoice.id;
+    assert!(b.pay("2026-03-05", 12_000, &[(first, 12_000)]).await.is_err());
+    b.pay("2026-03-05", 15_000, &[(first, 10_000)]).await.unwrap();
+    assert_eq!(b.customer().await.credit_cents, 5_000);
+    assert_eq!(b.balances().await, named(&[("Checking", 15_000), ("Customer credits", -5_000), ("Sales - Invoices", -10_000)]));
+
+    let second = b.issued("2026-03-06", vec![b.line(3_000, None, false)]).await.invoice.id;
+    let using = |cents| CreditUse { date: day("2026-03-07"), invoices: vec![PaidInvoice { invoice_id: second, amount_cents: cents }] };
+    b.f.store.use_customer_credit(&b.f.human, b.f.company, b.customer, &using(3_000)).await.unwrap();
+    assert_eq!((b.page(second).await.invoice.state, b.customer().await.credit_cents), (InvoiceState::Paid, 2_000));
+    let refund = |cents| RefundDraft { date: day("2026-03-08"), amount_cents: cents, account_id: b.f.checking, note: String::new() };
+    assert!(b.f.store.refund_customer(&b.f.human, b.f.company, b.customer, &refund(2_001)).await.is_err());
+    b.f.store.refund_customer(&b.f.human, b.f.company, b.customer, &refund(2_000)).await.unwrap();
+    assert_eq!(b.balances().await, named(&[("Checking", 13_000), ("Sales - Invoices", -13_000)]));
+
+    // The credit is spent, so the payment it came from cannot simply go.
+    let payment = b.page(first).await.payments[0].id;
+    let off = PaymentChange { reason: "Entered by mistake".into(), ..Default::default() };
+    assert!(b.f.store.change_invoice_payment(&b.f.human, b.f.company, payment, &off).await.is_err());
+}
+
+#[tokio::test]
+async fn a_credit_note_lowers_what_is_owed_and_gives_back_what_was_paid() {
+    for basis in [TaxBasis::Cash, TaxBasis::Accrual] {
+        let b = Billing::new(basis).await;
+        let invoice = b.issued("2026-03-01", vec![b.line(10_000, Some(b.f.account("4900").await), true), b.line(20_000, None, true)]).await;
+        let id = invoice.invoice.id;
+        // Unpaid: only what is owed goes down.
+        let page = b.credit(&invoice, &[(0, 4_000)]).await.unwrap();
+        assert_eq!((page.invoice.owed_cents, page.credit_notes[0].number.as_str(), page.credit_notes[0].total_cents), (28_600, "CN-1", 4_400));
+        b.pay("2026-03-10", 28_600, &[(id, 28_600)]).await.unwrap();
+        // Paid: what was paid for the rest of the first line is the customer's again.
+        let page = b.credit(&invoice, &[(0, 6_000)]).await.unwrap();
+        assert_eq!((page.invoice.owed_cents, page.invoice.paid_cents, page.credit_notes[1].excess_cents, page.customer_credit_cents), (0, 22_000, 6_600, 6_600));
+        assert_eq!(b.balances().await, named(&[("Checking", 28_600), ("Customer credits", -6_600), ("Sales tax payable", -2_000), ("Sales - Invoices", -20_000)]), "{basis:?}");
+        assert!(b.credit(&invoice, &[(0, 1)]).await.is_err());
+
+        // Undone in turn, newest first, everything is as it was.
+        let (first, second) = (page.credit_notes[0].id, page.credit_notes[1].id);
+        assert!(b.f.store.void_credit_note(&b.f.human, b.f.company, first, "Mistake", day(TODAY)).await.is_err());
+        b.f.store.void_credit_note(&b.f.human, b.f.company, second, "Mistake", day(TODAY)).await.unwrap();
+        let page = b.f.store.void_credit_note(&b.f.human, b.f.company, first, "Mistake", day(TODAY)).await.unwrap();
+        assert_eq!((page.invoice.owed_cents, page.customer_credit_cents), (4_400, 0));
+        b.pay("2026-03-11", 4_400, &[(id, 4_400)]).await.unwrap();
+        assert_eq!(b.balances().await, named(&[("Checking", 33_000), ("Sales tax payable", -3_000), ("Sales - Invoices", -20_000), ("Other Income", -10_000)]), "{basis:?}");
+        let owed = b.f.store.owed(b.f.company, day(TODAY)).await.unwrap();
+        assert!(owed.total_cents == 0 && owed.receivable.iter().all(|r| r.difference_cents == 0));
+    }
+}
+
+#[tokio::test]
+async fn a_payment_is_not_taken_off_while_a_credit_note_rests_on_it() {
+    for basis in [TaxBasis::Cash, TaxBasis::Accrual] {
+        let b = Billing::new(basis).await;
+        let invoice = b.issued("2026-03-01", vec![b.line(10_000, None, false)]).await;
+        b.pay("2026-03-10", 10_000, &[(invoice.invoice.id, 10_000)]).await.unwrap();
+        let page = b.credit(&invoice, &[(0, 3_000)]).await.unwrap();
+        let off = PaymentChange { reason: "Entered by mistake".into(), ..Default::default() };
+        let taking_off = || b.f.store.change_invoice_payment(&b.f.human, b.f.company, page.payments[0].id, &off);
+        assert!(taking_off().await.is_err(), "{basis:?}");
+        b.f.store.void_credit_note(&b.f.human, b.f.company, page.credit_notes[0].id, "Mistake", day(TODAY)).await.unwrap();
+        taking_off().await.unwrap();
+        assert_eq!(b.page(invoice.invoice.id).await.invoice.owed_cents, 10_000);
+    }
+}
+
+#[tokio::test]
+async fn a_payment_from_the_bank_is_moved_and_never_disappears() {
+    let b = Billing::new(TaxBasis::Cash).await;
+    let first = b.issued("2026-03-01", vec![b.line(50_000, None, false)]).await.invoice.id;
+    b.deposit("03/05/2026,ACH CREDIT GLOBEX,500.00,R1\n").await;
+    let second = b.issued("2026-03-02", vec![b.line(70_000, None, false)]).await.invoice.id;
+    let (s, c) = (&b.f.store, b.f.company);
+    let payment = b.page(first).await.payments[0].id;
+    let change = |invoices: Option<Vec<PaidInvoice>>, account_id| PaymentChange { invoices, account_id, reason: "It was for the other one".into() };
+    assert!(s.change_invoice_payment(&b.f.human, c, payment, &change(None, None)).await.is_err());
+    s.change_invoice_payment(&b.f.human, c, payment, &change(Some(vec![PaidInvoice { invoice_id: second, amount_cents: 50_000 }]), None)).await.unwrap();
+    assert_eq!((b.page(first).await.invoice.owed_cents, b.page(second).await.invoice.owed_cents), (50_000, 20_000));
+    assert_eq!(b.balances().await, named(&[("Checking", 50_000), ("Sales - Invoices", -50_000)]));
+
+    let payment = b.page(second).await.payments[0].id;
+    s.change_invoice_payment(&b.f.human, c, payment, &change(None, Some(b.f.sales))).await.unwrap();
+    assert_eq!((b.page(second).await.invoice.owed_cents, b.page(second).await.payments.len()), (70_000, 0));
+    assert_eq!(b.balances().await, named(&[("Checking", 50_000), ("Sales - Stripe", -50_000)]));
+    let line = &s.bank_transactions(c, None, 10).await.unwrap()[0];
+    assert_eq!((line.status.as_str(), line.category.as_deref()), ("posted", Some("4000 Sales - Stripe")));
+}
+
+#[tokio::test]
+async fn an_entry_an_invoice_rests_on_is_undone_only_from_the_invoice() {
+    let b = Billing::new(TaxBasis::Accrual).await;
+    let invoice = b.issued("2026-03-01", vec![b.line(50_000, None, false)]).await;
+    b.pay("2026-03-05", 50_000, &[(invoice.invoice.id, 50_000)]).await.unwrap();
+    let (s, c) = (&b.f.store, b.f.company);
+    for entry in [invoice.entry_id.unwrap(), b.page(invoice.invoice.id).await.payments[0].entry_id] {
+        assert!(matches!(s.propose_reversal(&b.f.maker, entry, None, "x").await, Err(StoreError::Conflict(_))));
+        let page = s.entry_page(c, entry).await.unwrap();
+        assert!(page.correction_blocked.is_some() && page.payee == "Globex LLC");
+        let draft = EntryDraft {
+            entry_date: day("2026-03-02"),
+            memo: page.entry.memo.clone(),
+            lines: page.entry.lines.iter().map(|l| LineDraft { account_id: l.account_id, amount_cents: l.amount_cents, memo: String::new() }).collect(),
+        };
+        assert!(s.correct_entry(&b.f.human, c, entry, &draft, "x").await.is_err());
+    }
+}
+
+#[tokio::test]
+async fn a_payment_recorded_by_hand_is_linked_to_the_bank_and_freed_when_taken_off() {
+    let b = Billing::new(TaxBasis::Cash).await;
+    let id = b.issued("2026-03-01", vec![b.line(50_000, None, false)]).await.invoice.id;
+    b.pay("2026-03-05", 50_000, &[(id, 50_000)]).await.unwrap();
+    b.deposit("03/06/2026,MOBILE CHECK DEPOSIT,500.00,R1\n").await;
+    let status = || async { b.f.store.bank_transactions(b.f.company, None, 10).await.unwrap()[0].status.clone() };
+    assert_eq!(status().await, "matched");
+    let payment = b.page(id).await.payments[0].id;
+    b.f.store.change_invoice_payment(&b.f.human, b.f.company, payment, &PaymentChange { reason: "Another customer's check".into(), ..Default::default() }).await.unwrap();
+    assert_eq!((status().await.as_str(), b.page(id).await.invoice.owed_cents), ("uncategorized", 50_000));
+}
+
+#[tokio::test]
+async fn what_the_receivable_account_holds_beyond_the_invoices_is_reported_and_left_alone() {
+    let b = Billing::new(TaxBasis::Accrual).await;
+    b.issued("2026-01-01", vec![b.line(50_000, None, false)]).await;
+    let old = EntryDraft {
+        entry_date: day("2026-01-01"),
+        memo: "Brought over".into(),
+        lines: vec![LineDraft { account_id: b.f.account("1100").await, amount_cents: 700, memo: String::new() }, LineDraft { account_id: b.f.sales, amount_cents: -700, memo: String::new() }],
+    };
+    let p = b.f.store.propose_journal_entry(&b.f.maker, b.f.company, &old, "From the old books", None).await.unwrap().proposal.id;
+    b.f.store.approve_proposal(&b.f.reviewer, p, "").await.unwrap();
+    let owed = b.f.store.owed(b.f.company, day(TODAY)).await.unwrap();
+    assert_eq!((owed.total_cents, owed.overdue_cents, owed.aging.days_31_60_cents), (50_000, 50_000, 50_000));
+    assert_eq!((owed.receivable[0].ledger_cents, owed.receivable[0].difference_cents), (50_700, 700));
+}
+
+#[tokio::test]
+async fn the_database_refuses_payments_and_credits_beyond_the_invoice() {
+    let b = Billing::new(TaxBasis::Cash).await;
+    let id = b.issued("2026-03-01", vec![b.line(10_000, None, false)]).await.invoice.id;
+    b.pay("2026-03-05", 6_000, &[(id, 6_000)]).await.unwrap();
+    b.pay("2026-03-05", 1_000, &[]).await.unwrap();
+    let pool = &b.f.store.pool;
+    for sql in [
+        "INSERT INTO payment_applications (payment_id, invoice_id, amount_cents, parts) SELECT MAX(p.id), i.id, 4001, '[]' FROM customer_payments p, invoices i",
+        "INSERT INTO payment_applications (payment_id, invoice_id, amount_cents, parts) SELECT MAX(p.id), i.id, 1001, '[]' FROM customer_payments p, invoices i",
+        "DELETE FROM payment_applications",
+        "UPDATE customer_payments SET amount_cents = 1",
+        "INSERT INTO customer_payments (company_id, customer_id, kind, amount_cents, entry_id, recorded_by, recorded_at) SELECT company_id, customer_id, 'refund', 1001, -1, recorded_by, 'x' FROM customer_payments LIMIT 1",
+        "UPDATE invoices SET voided_at = 'x', void_reason = 'x'",
+    ] {
+        assert!(sqlx::query(sql).execute(pool).await.is_err(), "{sql}");
+    }
+}
+
+#[tokio::test]
+async fn a_cash_invoice_in_a_locked_period_can_be_issued_and_an_accrual_one_cannot() {
+    for (basis, issues) in [(TaxBasis::Cash, true), (TaxBasis::Accrual, false)] {
+        let b = Billing::new(basis).await;
+        let id = b.draft("2026-01-15", vec![b.line(10_000, None, false)]).await;
+        b.f.store.lock_period(&b.f.human, b.f.company, day("2026-01-31")).await.unwrap();
+        assert_eq!(b.f.store.issue_invoice(&b.f.human, b.f.company, id, day(TODAY)).await.is_ok(), issues, "{basis:?}");
+    }
+}
+
+#[tokio::test]
+async fn the_invoice_list_is_read_in_parts_with_the_months_of_all_that_fit() {
+    let b = Billing::new(TaxBasis::Cash).await;
+    let paid = b.issued("2026-01-05", vec![b.line(5_000, None, false)]).await.invoice;
+    b.pay("2026-01-20", 5_000, &[(paid.id, 5_000)]).await.unwrap();
+    for date in ["2026-02-10", "2026-02-20"] {
+        b.issued(date, vec![b.line(120_000, None, false)]).await;
+    }
+    b.draft("2026-03-01", vec![b.line(7_000, None, false)]).await;
+    let list = async |view: &str, filter: RegisterFilter, limit: i64| b.f.store.invoice_list(b.f.company, view, &filter, limit, day(TODAY)).await;
+    let month = |month: &str, lines| crate::MonthCount { month: month.into(), lines };
+
+    let part = list("all", RegisterFilter { skip: 1, ..Default::default() }, 2).await.unwrap();
+    assert_eq!((part.all_invoices, part.shown_invoices), (4, 4));
+    assert_eq!(part.months, [month("2026-03", 1), month("2026-02", 2), month("2026-01", 1)]);
+    assert_eq!(part.invoices.iter().map(|i| i.issue_date.as_str()).collect::<Vec<_>>(), ["2026-02-20", "2026-02-10"]);
+
+    for (view, dates) in [("draft", vec!["2026-03-01"]), ("open", vec!["2026-02-20", "2026-02-10"]), ("paid", vec!["2026-01-05"])] {
+        let found = list(view, RegisterFilter::default(), 50).await.unwrap();
+        assert_eq!(found.invoices.iter().map(|i| i.issue_date.as_str()).collect::<Vec<_>>(), dates, "{view}");
+        assert_eq!((found.all_invoices, found.shown_invoices), (4, dates.len() as i64));
+    }
+    let late = list("late", RegisterFilter::default(), 50).await.unwrap();
+    assert!(late.invoices.iter().all(|i| i.days_late > 0));
+    let found = list("all", RegisterFilter { text: Some("globex 1,200".into()), to: Some(day("2026-02-15")), ..Default::default() }, 50).await.unwrap();
+    assert_eq!((found.shown_invoices, found.months), (1, vec![month("2026-02", 1)]));
+    assert!(list("void", RegisterFilter::default(), 50).await.is_err());
+}
+
+#[tokio::test]
+async fn a_line_without_a_price_takes_everything_from_its_product() {
+    let b = Billing::new(TaxBasis::Cash).await;
+    let product = ProductDraft { name: "Support".into(), description: "Support, per hour".into(), unit_price_cents: 9_000, account_id: Some(b.f.sales), tax_rate_id: Some(b.tax), is_active: None };
+    let product = b.f.store.save_product(&b.f.human, b.f.company, None, &product).await.unwrap().id;
+    let line = InvoiceLineDraft { product_id: Some(product), description: String::new(), quantity: 2_500, unit_price_cents: None, account_id: None, tax_rate_id: None };
+    let page = b.page(b.draft("2026-03-01", vec![line.clone()]).await).await;
+    assert_eq!((page.lines[0].description.as_str(), page.net_cents, page.tax_cents, page.lines[0].account_id), ("Support, per hour", 22_500, 2_250, Some(b.f.sales)));
+    // A customer that pays no tax is not charged any.
+    let exempt = CustomerDraft { name: "Globex LLC".into(), tax_exempt: true, terms_days: Some(10), ..Default::default() };
+    b.f.store.update_customer(&b.f.human, b.f.company, b.customer, &exempt).await.unwrap();
+    let page = b.page(b.draft("2026-03-01", vec![line]).await).await;
+    assert_eq!((page.tax_cents, page.invoice.due_date.as_str()), (0, "2026-03-11"));
+    // The percentage of a rate in use does not change.
+    assert!(b.f.store.save_tax_rate(&b.f.human, b.f.company, Some(b.tax), &TaxRateDraft { name: "State".into(), rate_ppm: 1, is_active: None }).await.is_err());
+}
+
+#[tokio::test]
+async fn the_pdf_of_an_invoice_is_kept_once_and_is_not_taken_in_as_a_document() {
+    let b = Billing::new(TaxBasis::Cash).await;
+    let id = b.draft("2026-03-01", vec![b.line(10_000, None, false)]).await;
+    let (s, c, of) = (&b.f.store, b.f.company, PaperOf::Invoice(id));
+    assert!(s.keep_invoice_file(&b.f.human, c, of, None, b"%PDF-1").await.is_err());
+    s.issue_invoice(&b.f.human, c, id, day(TODAY)).await.unwrap();
+    s.keep_invoice_file(&b.f.human, c, of, None, b"%PDF-1.7 the first").await.unwrap();
+    s.keep_invoice_file(&b.f.human, c, of, None, b"%PDF-1.7 another").await.unwrap();
+    assert_eq!(s.invoice_file(c, of).await.unwrap().unwrap(), b"%PDF-1.7 the first");
+    let sent = NewDocument { filename: "INV-1001.pdf".into(), bytes: b"%PDF-1.7 the first".to_vec(), source: "owner".into(), source_detail: String::new(), description: Default::default() };
+    let outcome = s.intake_document(&b.f.human, c, sent, Default::default()).await.unwrap();
+    assert!(outcome.result == "rejected" && outcome.reason.contains("INV-1001"), "{}", outcome.reason);
+}
+
+#[tokio::test]
+async fn two_customers_cannot_share_a_name() {
+    let b = Billing::new(TaxBasis::Cash).await;
+    for names in [("Globex llc", vec![]), ("glbx payments", vec![]), ("Initech", vec!["GLOBEX LLC".to_string()])] {
+        let draft = CustomerDraft { name: names.0.into(), names: names.1, ..Default::default() };
+        assert!(matches!(b.f.store.add_customer(&b.f.maker, b.f.company, &draft).await, Err(StoreError::Conflict(_))), "{}", names.0);
+    }
+}
+
+/// Books with Stripe set up and an issued invoice of $500 that has a payment link there.
+async fn linked(basis: TaxBasis) -> (Billing, i64, InvoicePage) {
+    let b = Billing::new(basis).await;
+    let offers = b.f.store.platforms(b.f.company).await.unwrap().offers;
+    let offer = offers.iter().find(|o| o.feed == skutrix_books_core::Feed::Stripe).unwrap();
+    let stripe = b.f.store.add_platform(&b.f.human, b.f.company, skutrix_books_core::Feed::Stripe, &suggested(offer)).await.unwrap().bank_account_id;
+    let invoice = b.issued("2026-03-01", vec![b.line(50_000, None, false)]).await;
+    b.link(stripe, invoice.invoice.id, 50_000).await.unwrap();
+    (b, stripe, invoice)
+}
+
+impl Billing {
+    async fn link(&self, account: i64, invoice: i64, cents: i64) -> crate::StoreResult<()> {
+        let made = crate::MadePayLink { external_id: format!("link_{invoice}"), url: format!("https://pay.example.com/{invoice}") };
+        self.f.store.save_pay_link(&self.f.human, self.f.company, invoice, account, &made, cents).await
+    }
+
+    async fn stripe_csv(&self, account: i64, rows: &str) -> crate::ImportSummary {
+        let csv = format!("id,Type,Amount,Fee,Net,Currency,Created (UTC),Description\n{rows}");
+        self.f.store.import_bank_csv(&self.f.maker, self.f.company, account, "stripe.csv", &csv, &CsvOptions::default()).await.unwrap()
+    }
+}
+
+#[tokio::test]
+async fn a_payment_through_a_link_pays_the_invoice_and_is_not_counted_as_a_sale_too() {
+    for basis in [TaxBasis::Accrual, TaxBasis::Cash] {
+        let (b, stripe, invoice) = linked(basis).await;
+        let number = invoice.invoice.number.clone().unwrap();
+        b.stripe_csv(stripe, &format!("txn_1,charge,500.00,14.80,485.20,usd,2026-03-05 18:02,Invoice {number} from Acme Inc\ntxn_2,charge,20.00,1.00,19.00,usd,2026-03-05 18:02,Subscription\n")).await;
+        let page = b.page(invoice.invoice.id).await;
+        assert_eq!((page.invoice.paid_cents, page.invoice.owed_cents, page.payments[0].from_bank), (50_000, 0, true));
+        assert!(page.pay_link.is_none(), "nothing is owed any more");
+        let status = b.f.store.platforms(b.f.company).await.unwrap().platforms.remove(0);
+        assert_eq!((status.clearing_cents, status.open_lines), (48_520 + 1_900, 0));
+        // $500 for the invoice, $20 for the subscription, less the fees. Not $500 more.
+        assert_eq!(b.f.store.position(b.f.company).await.unwrap().net_income_cents, 52_000 - 1_580);
+        let outdated = b.f.store.open_pay_links(b.f.company, true).await.unwrap();
+        assert_eq!(outdated.len(), 1, "the paid link is to be closed");
+        b.f.store.pay_link_closed(outdated[0].id).await.unwrap();
+        assert!(b.f.store.open_pay_links(b.f.company, false).await.unwrap().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn a_line_for_a_linked_invoice_that_does_not_fit_waits_and_others_are_ordinary_sales() {
+    let (b, stripe, invoice) = linked(TaxBasis::Accrual).await;
+    let number = invoice.invoice.number.clone().unwrap();
+    let other = b.issued("2026-03-01", vec![b.line(7_000, None, false)]).await;
+    let unlinked = other.invoice.number.clone().unwrap();
+    // Another amount; money paid back; the number of an invoice without a link; the customer's name with the same amount.
+    let rows = format!(
+        "txn_1,charge,400.00,0.00,400.00,usd,2026-03-05 18:02,Invoice {number} from Acme Inc\ntxn_2,refund,-500.00,0.00,-500.00,usd,2026-03-06 18:02,REFUND FOR CHARGE (Invoice {number} from Acme Inc)\n\
+         txn_3,charge,70.00,0.00,70.00,usd,2026-03-07 18:02,Invoice {unlinked} from Acme Inc\ntxn_4,charge,500.00,0.00,500.00,usd,2026-03-08 18:02,Globex LLC\n"
+    );
+    let summary = b.stripe_csv(stripe, &rows).await;
+    assert_eq!((summary.auto_posted, summary.uncategorized), (2, 2));
+    let page = b.page(invoice.invoice.id).await;
+    assert_eq!((page.invoice.paid_cents, page.deposits.len(), page.deposits[0].why, page.deposits[0].amount_cents), (0, 1, "number", 40_000));
+    assert_eq!(b.page(other.invoice.id).await.invoice.paid_cents, 0);
+}
+
+#[tokio::test]
+async fn a_link_made_after_the_pdf_gets_a_pdf_of_its_own_and_the_first_one_stays() {
+    let (b, stripe, _) = linked(TaxBasis::Accrual).await;
+    let (s, c, human) = (&b.f.store, b.f.company, &b.f.human);
+    let id = b.issued("2026-03-01", vec![b.line(7_000, None, false)]).await.invoice.id;
+    let (of, url) = (PaperOf::Invoice(id), format!("https://pay.example.com/{id}"));
+    s.keep_invoice_file(human, c, of, None, b"%PDF-1.7 without").await.unwrap();
+    b.link(stripe, id, 7_000).await.unwrap();
+    assert_eq!(s.invoice_file(c, of).await.unwrap(), None, "the kept PDF lacks the link");
+    // One that was drawn before the link is not kept as the one with it.
+    s.keep_invoice_file(human, c, of, None, b"%PDF-1.7 outdated").await.unwrap();
+    assert_eq!(s.invoice_file(c, of).await.unwrap(), None);
+    s.keep_invoice_file(human, c, of, Some(&url), b"%PDF-1.7 with").await.unwrap();
+    s.keep_invoice_file(human, c, of, Some(&url), b"%PDF-1.7 with, again").await.unwrap();
+    assert_eq!(s.invoice_file(c, of).await.unwrap().unwrap(), b"%PDF-1.7 with");
+    for bytes in [b"%PDF-1.7 without".to_vec(), b"%PDF-1.7 with".to_vec()] {
+        let sent = NewDocument { filename: "INV.pdf".into(), bytes, source: "owner".into(), source_detail: String::new(), description: Default::default() };
+        assert_eq!(s.intake_document(human, c, sent, Default::default()).await.unwrap().result, "rejected", "both are the company's own invoice");
+    }
+    // A paid invoice's link is closed, and its PDF stays the same file.
+    let link = s.open_pay_links(c, false).await.unwrap().into_iter().find(|l| l.external_id == format!("link_{id}")).unwrap();
+    s.pay_link_closed(link.id).await.unwrap();
+    assert_eq!(s.invoice_file(c, of).await.unwrap().unwrap(), b"%PDF-1.7 with");
+    for change in ["UPDATE pay_link_files SET bytes = x'00'", "DELETE FROM pay_link_files"] {
+        assert!(sqlx::query(change).execute(&s.pool).await.is_err(), "{change}");
+    }
+}
+
+#[tokio::test]
+async fn an_invoice_has_one_open_link_for_what_is_owed() {
+    let (b, stripe, invoice) = linked(TaxBasis::Accrual).await;
+    let id = invoice.invoice.id;
+    assert_eq!(b.page(id).await.pay_link.unwrap().url, format!("https://pay.example.com/{id}"));
+    assert_eq!(b.f.store.paper(b.f.company, PaperOf::Invoice(id)).await.unwrap().pay_online, Some(crate::PayOnline { service: "Stripe".into(), url: format!("https://pay.example.com/{id}") }));
+    assert!(b.link(stripe, id, 50_000).await.is_err(), "a second link");
+    assert!(b.f.store.pay_order(&b.f.human, b.f.company, id).await.is_err());
+    let draft = b.draft("2026-03-01", vec![b.line(1_000, None, false)]).await;
+    assert!(b.link(stripe, draft, 1_000).await.is_err(), "a draft");
+    let other = b.issued("2026-03-01", vec![b.line(7_000, None, false)]).await.invoice.id;
+    assert!(b.link(stripe, other, 6_999).await.is_err(), "another amount than is owed");
+    let order = b.f.store.pay_order(&b.f.human, b.f.company, other).await.unwrap();
+    assert_eq!((order.amount_cents, order.description.contains("Acme")), (7_000, true));
+    let insecure = crate::MadePayLink { external_id: "link_x".into(), url: "http://pay.example.com/x".into() };
+    assert!(b.f.store.save_pay_link(&b.f.human, b.f.company, other, stripe, &insecure, 7_000).await.is_err());
+
+    // Turning links on and making them is the owner's, and a bank account takes no payments.
+    assert!(is_forbidden(&b.f.store.save_pay_connection(&b.f.maker, b.f.company, stripe, "key").await.unwrap_err()));
+    assert!(is_forbidden(&b.f.store.pay_order(&b.f.maker, b.f.company, other).await.unwrap_err()));
+    assert!(b.f.store.save_pay_connection(&b.f.human, b.f.company, b.f.bank, "key").await.is_err());
+
+    assert!(b.f.store.open_pay_links(b.f.company, true).await.unwrap().is_empty());
+    b.f.store.void_invoice(&b.f.human, b.f.company, id, "Sent twice", day(TODAY)).await.unwrap();
+    assert_eq!(b.f.store.open_pay_links(b.f.company, true).await.unwrap().len(), 1);
+    assert!(sqlx::query("DELETE FROM pay_links").execute(&b.f.store.pool).await.is_err());
+    assert!(sqlx::query("UPDATE pay_links SET amount_cents = 1").execute(&b.f.store.pool).await.is_err());
 }
