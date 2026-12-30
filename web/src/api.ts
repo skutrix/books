@@ -930,7 +930,7 @@ export type InvoicePageData = Invoice & {
   credit_notes: CreditNote[]
   customer_credit_cents: number
   /** The link it can be paid with, while it is owed. */
-  pay_link: { url: string; amount_cents: number; on_pdf: boolean; created_at: string } | null
+  pay_link: { service: string; url: string; amount_cents: number; created_at: string } | null
   /** Every time it was sent by email, newest first. */
   emails: InvoiceEmail[]
   /** Why no link could be made, right after issuing with one. */
@@ -941,7 +941,7 @@ export type InvoicePageData = Invoice & {
 export type InvoiceEmail = { sender: string; recipients: string; subject: string; body: string; sent_by: string; sent_at: string }
 
 /** An email about an invoice, before the owner changed anything in it. */
-export type InvoiceLetter = { to: string; subject: string; body: string }
+export type InvoiceLetter = { to: string; subject: string; body: string; pay_line: string | null }
 
 /** From which mailbox invoices are sent, and the ones that could. */
 export type SendingSetup = {

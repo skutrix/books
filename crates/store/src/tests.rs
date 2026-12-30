@@ -2713,10 +2713,10 @@ async fn the_pdf_of_an_invoice_is_kept_once_and_is_not_taken_in_as_a_document() 
     let b = Billing::new(TaxBasis::Cash).await;
     let id = b.draft("2026-03-01", vec![b.line(10_000, None, false)]).await;
     let (s, c, of) = (&b.f.store, b.f.company, PaperOf::Invoice(id));
-    assert!(s.keep_invoice_file(&b.f.human, c, of, b"%PDF-1").await.is_err());
+    assert!(s.keep_invoice_file(&b.f.human, c, of, None, b"%PDF-1").await.is_err());
     s.issue_invoice(&b.f.human, c, id, day(TODAY)).await.unwrap();
-    s.keep_invoice_file(&b.f.human, c, of, b"%PDF-1.7 the first").await.unwrap();
-    s.keep_invoice_file(&b.f.human, c, of, b"%PDF-1.7 another").await.unwrap();
+    s.keep_invoice_file(&b.f.human, c, of, None, b"%PDF-1.7 the first").await.unwrap();
+    s.keep_invoice_file(&b.f.human, c, of, None, b"%PDF-1.7 another").await.unwrap();
     assert_eq!(s.invoice_file(c, of).await.unwrap().unwrap(), b"%PDF-1.7 the first");
     let sent = NewDocument { filename: "INV-1001.pdf".into(), bytes: b"%PDF-1.7 the first".to_vec(), source: "owner".into(), source_detail: String::new(), description: Default::default() };
     let outcome = s.intake_document(&b.f.human, c, sent, Default::default()).await.unwrap();
@@ -2794,11 +2794,39 @@ async fn a_line_for_a_linked_invoice_that_does_not_fit_waits_and_others_are_ordi
 }
 
 #[tokio::test]
+async fn a_link_made_after_the_pdf_gets_a_pdf_of_its_own_and_the_first_one_stays() {
+    let (b, stripe, _) = linked(TaxBasis::Accrual).await;
+    let (s, c, human) = (&b.f.store, b.f.company, &b.f.human);
+    let id = b.issued("2026-03-01", vec![b.line(7_000, None, false)]).await.invoice.id;
+    let (of, url) = (PaperOf::Invoice(id), format!("https://pay.example.com/{id}"));
+    s.keep_invoice_file(human, c, of, None, b"%PDF-1.7 without").await.unwrap();
+    b.link(stripe, id, 7_000).await.unwrap();
+    assert_eq!(s.invoice_file(c, of).await.unwrap(), None, "the kept PDF lacks the link");
+    // One that was drawn before the link is not kept as the one with it.
+    s.keep_invoice_file(human, c, of, None, b"%PDF-1.7 outdated").await.unwrap();
+    assert_eq!(s.invoice_file(c, of).await.unwrap(), None);
+    s.keep_invoice_file(human, c, of, Some(&url), b"%PDF-1.7 with").await.unwrap();
+    s.keep_invoice_file(human, c, of, Some(&url), b"%PDF-1.7 with, again").await.unwrap();
+    assert_eq!(s.invoice_file(c, of).await.unwrap().unwrap(), b"%PDF-1.7 with");
+    for bytes in [b"%PDF-1.7 without".to_vec(), b"%PDF-1.7 with".to_vec()] {
+        let sent = NewDocument { filename: "INV.pdf".into(), bytes, source: "owner".into(), source_detail: String::new(), description: Default::default() };
+        assert_eq!(s.intake_document(human, c, sent, Default::default()).await.unwrap().result, "rejected", "both are the company's own invoice");
+    }
+    // A paid invoice's link is closed, and its PDF stays the same file.
+    let link = s.open_pay_links(c, false).await.unwrap().into_iter().find(|l| l.external_id == format!("link_{id}")).unwrap();
+    s.pay_link_closed(link.id).await.unwrap();
+    assert_eq!(s.invoice_file(c, of).await.unwrap().unwrap(), b"%PDF-1.7 with");
+    for change in ["UPDATE pay_link_files SET bytes = x'00'", "DELETE FROM pay_link_files"] {
+        assert!(sqlx::query(change).execute(&s.pool).await.is_err(), "{change}");
+    }
+}
+
+#[tokio::test]
 async fn an_invoice_has_one_open_link_for_what_is_owed() {
     let (b, stripe, invoice) = linked(TaxBasis::Accrual).await;
     let id = invoice.invoice.id;
     assert_eq!(b.page(id).await.pay_link.unwrap().url, format!("https://pay.example.com/{id}"));
-    assert_eq!(b.f.store.paper(b.f.company, PaperOf::Invoice(id)).await.unwrap().pay_url, Some(format!("https://pay.example.com/{id}")));
+    assert_eq!(b.f.store.paper(b.f.company, PaperOf::Invoice(id)).await.unwrap().pay_online, Some(crate::PayOnline { service: "Stripe".into(), url: format!("https://pay.example.com/{id}") }));
     assert!(b.link(stripe, id, 50_000).await.is_err(), "a second link");
     assert!(b.f.store.pay_order(&b.f.human, b.f.company, id).await.is_err());
     let draft = b.draft("2026-03-01", vec![b.line(1_000, None, false)]).await;

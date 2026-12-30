@@ -1,6 +1,6 @@
 //! Invoices sent by email: the mailbox they are sent from, and what was sent. The sending itself is the server's part.
 
-use skutrix_books_core::invoices::{letter, Letter};
+use skutrix_books_core::invoices::{letter, pay_line, Letter};
 use skutrix_books_core::policy::{ensure, Action};
 use skutrix_books_core::Actor;
 use chrono::NaiveDate;
@@ -38,6 +38,8 @@ pub struct InvoiceLetter {
     pub to: String,
     #[serde(flatten)]
     pub letter: Letter,
+    /// The part of it that offers to pay online, when the invoice has a payment link.
+    pub pay_line: Option<String>,
 }
 
 pub(crate) async fn emails_of(conn: &mut SqliteConnection, invoice_id: i64) -> StoreResult<Vec<InvoiceEmail>> {
@@ -96,6 +98,7 @@ impl Store {
         };
         let page = self.invoice(company_id, id, today).await?;
         let company = self.paper(company_id, crate::PaperOf::Invoice(id)).await?.letterhead.name;
+        let pay = page.pay_link.as_ref().map(|l| (l.service.as_str(), l.url.as_str()));
         let letter = letter(
             page.invoice.number.as_deref().unwrap_or_default(),
             &company,
@@ -103,9 +106,9 @@ impl Store {
             parse_day(&page.invoice.due_date)?,
             today,
             !page.emails.is_empty(),
-            page.pay_link.as_ref().map(|l| l.url.as_str()),
+            pay,
         );
-        Ok(InvoiceLetter { to: self.customer(company_id, customer).await?.email, letter })
+        Ok(InvoiceLetter { to: self.customer(company_id, customer).await?.email, letter, pay_line: pay.map(pay_line) })
     }
 
     /// Notes an email the mail server has taken.

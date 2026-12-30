@@ -367,16 +367,21 @@ pub struct Letter {
     pub body: String,
 }
 
+/// How an email offers to pay online. `pay` is the payment service and the link.
+pub fn pay_line((service, url): (&str, &str)) -> String {
+    format!("You can pay online with {service}, by card:\n{url}")
+}
+
 /// The email an invoice goes out with, or a reminder when it was sent before and is late. `owed` is the amount as it is
 /// shown, or none when everything is paid.
-pub fn letter(number: &str, company: &str, owed: Option<&str>, due: NaiveDate, today: NaiveDate, sent_before: bool, pay_url: Option<&str>) -> Letter {
+pub fn letter(number: &str, company: &str, owed: Option<&str>, due: NaiveDate, today: NaiveDate, sent_before: bool, pay: Option<(&str, &str)>) -> Letter {
     let day = due.format("%B %-d, %Y");
     let (subject, about) = match owed {
         None => (format!("Invoice {number} from {company}"), format!("Attached is invoice {number}. It is paid, thank you.")),
         Some(owed) if sent_before && due < today => (format!("Reminder: invoice {number} from {company}"), format!("Invoice {number} was due on {day}, and {owed} is still open. It is attached again. If you have paid already, please ignore this message.")),
         Some(owed) => (format!("Invoice {number} from {company}"), format!("Attached is invoice {number}. {owed} is due by {day}.")),
     };
-    let online = pay_url.map(|url| format!("You can pay it online: {url}\n\n")).unwrap_or_default();
+    let online = pay.map(|pay| format!("{}\n\n", pay_line(pay))).unwrap_or_default();
     Letter { subject, body: format!("Hello,\n\n{about}\n\n{online}Thank you,\n{company}") }
 }
 
@@ -400,10 +405,10 @@ mod tests {
     #[test]
     fn a_letter_becomes_a_reminder_only_when_the_invoice_was_sent_and_is_late() {
         let day = |d| NaiveDate::from_ymd_opt(2026, 3, d).unwrap();
-        let write = |today, sent, owed| letter("INV-1001", "Acme Inc", owed, day(15), today, sent, Some("https://pay.example.com/1"));
+        let write = |today, sent, owed| letter("INV-1001", "Acme Inc", owed, day(15), today, sent, Some(("Stripe", "https://pay.example.com/1")));
         let first = write(day(20), false, Some("$500.00"));
         assert_eq!(first.subject, "Invoice INV-1001 from Acme Inc");
-        assert!(first.body.contains("$500.00 is due by March 15, 2026") && first.body.contains("https://pay.example.com/1"), "{}", first.body);
+        assert!(first.body.contains("$500.00 is due by March 15, 2026") && first.body.contains("pay online with Stripe, by card:\nhttps://pay.example.com/1\n"), "{}", first.body);
         assert!(!write(day(15), true, Some("$500.00")).subject.contains("Reminder"));
         assert!(write(day(16), true, Some("$500.00")).subject.starts_with("Reminder"));
         assert!(write(day(16), true, None).body.contains("It is paid"));

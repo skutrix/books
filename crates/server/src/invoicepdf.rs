@@ -129,6 +129,14 @@ impl Pages {
         self.put(Mark::Rule { y, from, color, weight });
     }
 
+    /// A line of text that opens an address.
+    fn link(&mut self, face: &'static Face, size: f32, color: Rgb, text: &str, url: &str) {
+        let y = self.y;
+        self.text(MARGIN, face, size, color, text);
+        self.put(Mark::Link { y: y - size, width: face.width(text, size), url: url.into() });
+        self.y += LINE;
+    }
+
     fn put(&mut self, mark: Mark) {
         self.pages.last_mut().expect("there is always a page").push(mark);
     }
@@ -359,21 +367,17 @@ fn lay_out(paper: &Paper, logo: Option<&Image>) -> Vec<Vec<Mark>> {
     p.right(RIGHT, &BOLD, 12.0, INK, &dollars(paper.total_cents));
     p.y += 38.0;
 
-    p.block("Note", &paper.note);
-    p.block("How to pay", &head.payment_instructions);
-    if let Some(url) = &paper.pay_url {
+    if let Some(pay) = &paper.pay_online {
         p.make_room(LINE * 2.0);
-        p.text(MARGIN, &BOLD, BODY, accent, "Pay online");
-        p.y += LINE;
-        for line in REGULAR.wrap(url, BODY, RIGHT - MARGIN) {
+        p.link(&BOLD, 11.0, accent, &format!("Pay online with {}", pay.service), &pay.url);
+        for line in REGULAR.wrap(&pay.url, BODY, RIGHT - MARGIN) {
             p.make_room(0.0);
-            let (width, y) = (REGULAR.width(&line, BODY), p.y);
-            p.text(MARGIN, &REGULAR, BODY, INK, &line);
-            p.put(Mark::Link { y: y - BODY, width, url: url.clone() });
-            p.y += LINE;
+            p.link(&REGULAR, BODY, INK, &line, &pay.url);
         }
         p.y += 10.0;
     }
+    p.block("Note", &paper.note);
+    p.block("How to pay", &head.payment_instructions);
     if !head.footer.is_empty() {
         for line in REGULAR.wrap(&head.footer, 8.5, RIGHT - MARGIN) {
             p.make_room(0.0);
@@ -463,7 +467,7 @@ mod tests {
     use super::*;
     use skutrix_books_core::doctext::{extract_text, media_type};
     use skutrix_books_core::invoices::TaxTotal;
-    use skutrix_books_store::{BillTo, Letterhead, PaperLine};
+    use skutrix_books_store::{BillTo, Letterhead, PaperLine, PayOnline};
 
     fn paper(lines: usize) -> Paper {
         let day = |d| NaiveDate::from_ymd_opt(2026, 3, d).unwrap();
@@ -491,7 +495,7 @@ mod tests {
             taxes: vec![TaxTotal { name: "State".into(), rate_ppm: 88_750, base_cents: 150_000, tax_cents: 13_313 }],
             total_cents: 150_000 * lines as i64 + 13_313,
             note: String::new(),
-            pay_url: Some("https://pay.example.com/an-invented-link".into()),
+            pay_online: Some(PayOnline { service: "Stripe".into(), url: "https://pay.example.com/an-invented-link".into() }),
         }
     }
 
@@ -503,12 +507,12 @@ mod tests {
     fn everything_on_the_paper_can_be_read_from_the_pdf() {
         let pdf = render(&paper(1)).unwrap();
         let text = text_of(&pdf);
-        for shown in ["Acme Inc", "Zoë Łukasz & Σία", "INV-1001", "March 1, 2026", "March 31, 2026", "PO 77", "Consulting day 1", "1.5", "$1,000.00", "$1,500.00", "State (8.875%)", "$133.13", "$1,633.13", "How to pay", "Example Bank", "Pay online", "https://pay.example.com/an-invented-link"] {
+        for shown in ["Acme Inc", "Zoë Łukasz & Σία", "INV-1001", "March 1, 2026", "March 31, 2026", "PO 77", "Consulting day 1", "1.5", "$1,000.00", "$1,500.00", "State (8.875%)", "$133.13", "$1,633.13", "How to pay", "Example Bank", "Pay online with Stripe", "https://pay.example.com/an-invented-link"] {
             assert!(text.contains(shown), "{shown} is not in: {text}");
         }
         assert_eq!(pdf, render(&paper(1)).unwrap());
         assert!(pdf.windows(4).any(|w| w == b"/URI"), "the link opens");
-        assert!(!text_of(&render(&Paper { pay_url: None, ..paper(1) }).unwrap()).contains("Pay online"));
+        assert!(!text_of(&render(&Paper { pay_online: None, ..paper(1) }).unwrap()).contains("Pay online"));
     }
 
     #[test]
