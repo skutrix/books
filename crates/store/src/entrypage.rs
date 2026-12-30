@@ -232,6 +232,7 @@ impl Store {
             let _guard = self.write.lock().await;
             let mut tx = self.begin_write().await?;
             crate::invoices::ensure_not_of_invoice(&mut tx, id).await?;
+            crate::opening::ensure_correction_stays_first(&mut tx, company_id, id, draft.entry_date).await?;
             reverse_for_correction(&mut tx, actor, &original, reason.trim()).await?;
             let replacement = post_correction(&mut tx, actor, &original, draft).await?;
             tx.commit().await?;

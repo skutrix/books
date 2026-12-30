@@ -2,7 +2,7 @@
 
 use skutrix_books_core::salestax::{rate_key, FoundRate, Matched, Sale, TaxCategory};
 use skutrix_books_core::bankcsv::CsvOptions;
-use skutrix_books_core::ledger::{EntryDraft, LineDraft};
+use skutrix_books_core::ledger::{EntryDraft, LineDraft, SplitPart};
 use skutrix_books_core::question::{Choice, Question};
 use skutrix_books_core::rules::RuleDraft;
 use skutrix_books_core::invoices::InvoiceState;
@@ -335,6 +335,243 @@ async fn entries_must_match_the_bank_line_and_the_company() {
     let split = EntryDraft { entry_date: date, memo: "split".into(), lines: vec![line(f.checking, -2500), line(f.hosting, 2000), line(software, 500)] };
     let p = f.store.propose_journal_entry(&f.maker, f.company, &split, "part hosting, part software", Some(txn)).await.unwrap();
     assert_eq!(f.store.approve_proposal(&f.reviewer, p.proposal.id, "").await.unwrap().proposal.status, "posted");
+}
+
+#[tokio::test]
+async fn the_owners_entry_posts_at_once_with_its_reason() {
+    let f = fixture().await;
+    let software = f.account("6010").await;
+    let line = |account_id, amount_cents| LineDraft { account_id, amount_cents, memo: String::new() };
+    let draft = EntryDraft {
+        entry_date: NaiveDate::from_ymd_opt(2026, 1, 31).unwrap(),
+        memo: "Move January software out of hosting".into(),
+        lines: vec![line(software, 3000), line(f.sales, 2000), line(f.hosting, -5000)],
+    };
+    for agent in [&f.maker, &f.reviewer] {
+        assert!(is_forbidden(&f.store.record_journal_entry(agent, f.company, &draft, "r").await.unwrap_err()), "only the owner posts without a review");
+    }
+
+    let page = f.store.record_journal_entry(&f.human, f.company, &draft, " It was booked to hosting ").await.unwrap();
+    assert_eq!((page.entry.seq, page.entry.lines.len(), page.posted_by.as_str()), (1, 3, "owner"));
+    let why = page.proposal.unwrap();
+    assert_eq!((why.rationale.as_str(), why.proposed_by.as_str(), why.reviewed_by.as_deref()), ("It was booked to hosting", "owner", Some("owner")));
+    let proposal = f.store.proposal(why.id).await.unwrap();
+    assert_eq!((proposal.proposal.status.as_str(), proposal.proposal.result_entry_id), ("posted", Some(page.entry.id)));
+    assert_eq!(proposal.events.iter().map(|e| e.action.as_str()).collect::<Vec<_>>(), ["proposed", "approved"]);
+    assert!(f.store.verify_chain(f.company).await.unwrap().ok);
+}
+
+#[tokio::test]
+async fn an_entry_that_cannot_be_posted_leaves_nothing_behind() {
+    let f = fixture().await;
+    let other = f.store.create_company(&f.human, "Example LLC", EntityType::LlcSingle, TaxBasis::Cash).await.unwrap().id;
+    let foreign = f.store.accounts(other).await.unwrap()[0].id;
+    let closed = f.account("6900").await;
+    f.store.update_account(&f.human, closed, None, Some(false)).await.unwrap();
+    f.store.lock_period(&f.human, f.company, NaiveDate::from_ymd_opt(2026, 1, 31).unwrap()).await.unwrap();
+    let draft = |day: &str, lines: &[(i64, i64)]| EntryDraft {
+        entry_date: day.parse().unwrap(),
+        memo: "m".into(),
+        lines: lines.iter().map(|(account_id, amount_cents)| LineDraft { account_id: *account_id, amount_cents: *amount_cents, memo: String::new() }).collect(),
+    };
+    let good = [(f.hosting, 5000), (f.sales, -5000)];
+    for (entry, reason, says) in [
+        (draft("2026-02-01", &[(f.hosting, 5000), (f.sales, -4999)]), "r", "does not balance"),
+        (draft("2026-02-01", &[(f.hosting, 5000)]), "r", "at least two lines"),
+        (draft("2026-02-01", &[(f.hosting, 5000), (f.sales, -5000), (f.checking, 0)]), "r", "zero amount"),
+        (draft("2026-02-01", &[(f.hosting, 5000), (foreign, -5000)]), "r", "does not exist in this company"),
+        (draft("2026-02-01", &[(f.hosting, 5000), (closed, -5000)]), "r", "inactive"),
+        (draft("2026-02-01", &good), "  ", "say why"),
+        (draft("2026-01-31", &good), "r", "locked through 2026-01-31"),
+    ] {
+        let err = f.store.record_journal_entry(&f.human, f.company, &entry, reason).await.unwrap_err();
+        assert!(err.to_string().contains(says), "{says}: {err}");
+    }
+    assert!(f.store.journal(f.company, None, 10).await.unwrap().is_empty());
+    assert!(f.store.proposals(f.company, None, 10).await.unwrap().is_empty(), "nothing is left waiting for a review");
+
+    // The first open day is the day after the lock.
+    f.store.record_journal_entry(&f.human, f.company, &draft("2026-02-01", &good), "r").await.unwrap();
+}
+
+#[tokio::test]
+async fn the_owners_entry_is_linked_to_the_bank_line_it_accounts_for() {
+    let f = fixture().await;
+    import(&f).await;
+    let line = |account_id, amount_cents| LineDraft { account_id, amount_cents, memo: String::new() };
+    let draft = EntryDraft { entry_date: NaiveDate::from_ymd_opt(2026, 1, 5).unwrap(), memo: "Hosting".into(), lines: vec![line(f.hosting, 2500), line(f.checking, -2500)] };
+    let page = f.store.record_journal_entry(&f.human, f.company, &draft, "r").await.unwrap();
+    assert_eq!((page.bank_lines.len(), page.bank_lines[0].how.as_str()), (1, "matched"), "so it is not booked a second time");
+}
+
+#[tokio::test]
+async fn the_owner_splits_a_payment_over_several_accounts() {
+    let f = fixture().await;
+    import(&f).await;
+    let software = f.account("6010").await;
+    let fees = f.account("5000").await;
+    let part = |account_id, amount_cents| SplitPart { account_id, amount_cents, memo: String::new() };
+    let hosting = txn_id(&f, "CLOUDFLARE").await;
+    let parts = [part(f.hosting, 2000), part(software, 500)];
+
+    assert!(is_forbidden(&f.store.record_split(&f.maker, f.company, hosting, &parts, "", "r").await.unwrap_err()));
+    let err = f.store.record_split(&f.human, f.company, hosting, &parts[..1], "", "r").await.unwrap_err();
+    assert!(err.to_string().contains("at least two parts"), "{err}");
+    let err = f.store.record_split(&f.human, f.company, hosting, &[part(f.hosting, 2000), part(software, 400)], "", "r").await.unwrap_err();
+    assert!(err.to_string().contains("a difference of 1.00"), "{err}");
+    assert!(f.store.record_split(&f.human, f.company, hosting, &parts, "", " ").await.is_err(), "a reason is required");
+    assert_eq!(f.store.bank_transactions(f.company, Some("uncategorized"), 10).await.unwrap().len(), 3, "a refused split leaves the line as it was");
+
+    let page = f.store.record_split(&f.human, f.company, hosting, &parts, "", "part hosting, part software").await.unwrap();
+    assert_eq!((page.entry.memo.as_str(), page.bank_lines[0].id, page.bank_lines[0].how.as_str()), ("CLOUDFLARE INC", hosting, "booked"));
+    let err = f.store.record_split(&f.human, f.company, hosting, &parts, "", "again").await.unwrap_err();
+    assert!(matches!(err, StoreError::Conflict(_)), "{err}");
+
+    // A deposit from which a fee was kept back.
+    let deposit = txn_id(&f, "STRIPE").await;
+    f.store.record_split(&f.human, f.company, deposit, &[part(f.sales, 125_050), part(fees, -5_000)], "January sales", "Stripe kept its fee").await.unwrap();
+    let rows = f.store.trial_balance(f.company, None).await.unwrap();
+    let balance = |id: i64| rows.iter().find(|r| r.account_id == id).unwrap().balance_cents;
+    assert_eq!((balance(f.checking), balance(f.hosting), balance(software), balance(f.sales), balance(fees)), (117_550, 2_000, 500, -125_050, 5_000));
+
+    // Neither a line that is kept out of the books nor one from a locked period is booked.
+    let google = txn_id(&f, "GOOGLE").await;
+    let parts = [part(f.hosting, 30_000), part(software, 1_010)];
+    f.store.exclude_bank_transaction(&f.human, f.company, google, Some("not ours")).await.unwrap();
+    assert!(f.store.record_split(&f.human, f.company, google, &parts, "", "r").await.unwrap_err().to_string().contains("excluded"));
+    f.store.exclude_bank_transaction(&f.human, f.company, google, None).await.unwrap();
+    f.store.lock_period(&f.human, f.company, NaiveDate::from_ymd_opt(2026, 1, 31).unwrap()).await.unwrap();
+    assert!(f.store.record_split(&f.human, f.company, google, &parts, "", "r").await.unwrap_err().to_string().contains("locked through 2026-01-31"));
+    assert_eq!(f.store.bank_transactions(f.company, Some("uncategorized"), 10).await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn opening_balances_are_set_once_and_before_everything_else() {
+    use crate::OpeningBalances;
+    use skutrix_books_core::ledger::OpeningBalance;
+    let f = fixture().await;
+    import(&f).await;
+    let (card, stock) = (f.account("2100").await, f.account("3000").await);
+    let day = |d: &str| d.parse::<NaiveDate>().unwrap();
+    let opening = |date: &str, rest| OpeningBalances {
+        entry_date: day(date),
+        balances: vec![OpeningBalance { account_id: f.checking, amount_cents: 100_000 }, OpeningBalance { account_id: card, amount_cents: 20_000 }],
+        rest_account_id: rest,
+        corrects_entry_id: None,
+    };
+    let set = |actor: &Actor, o: OpeningBalances| {
+        let (f, actor) = (&f, actor.clone());
+        async move { f.store.record_opening_balances(&actor, f.company, &o, "Closing balances of the old books").await }
+    };
+    assert_eq!(f.store.opening_state(f.company).await.unwrap().first_activity.as_deref(), Some("2026-01-05"));
+    assert!(is_forbidden(&set(&f.maker, opening("2025-12-31", Some(stock))).await.unwrap_err()));
+    let err = set(&f.human, opening("2025-12-31", None)).await.unwrap_err();
+    assert!(err.to_string().contains("800.00 is not accounted for"), "a difference is reported, not booked: {err}");
+    let err = set(&f.human, opening("2026-01-05", Some(stock))).await.unwrap_err();
+    assert!(err.to_string().contains("would count twice"), "{err}");
+    assert!(f.store.proposals(f.company, None, 10).await.unwrap().is_empty());
+
+    // The bank's side knows nothing from before the first line until the balance is set. Its lines are all still open.
+    let expected = |d: &'static str| {
+        let f = &f;
+        async move { f.store.reconciliation_report(f.company, f.bank, d.parse().unwrap(), None).await.unwrap().expected_statement_cents }
+    };
+    assert_eq!(expected("2026-01-31").await, 86_540);
+    let page = set(&f.human, opening("2025-12-31", Some(stock))).await.unwrap();
+    assert_eq!(page.entry.lines.iter().map(|l| (l.account_id, l.amount_cents)).collect::<Vec<_>>(), [(f.checking, 100_000), (card, -20_000), (stock, -80_000)]);
+    assert_eq!((expected("2025-12-30").await, expected("2025-12-31").await, expected("2026-01-31").await), (0, 100_000, 186_540));
+    let report = f.store.reconciliation_report(f.company, f.bank, day("2026-01-31"), None).await.unwrap();
+    assert!(report.in_books_not_at_bank.is_empty(), "the bank had this money, so it does not wait to appear there");
+
+    let err = set(&f.human, opening("2025-12-31", Some(stock))).await.unwrap_err();
+    assert!(matches!(err, StoreError::Conflict(_)), "{err}");
+
+    // Corrected as any entry is, and reconciling follows the correction.
+    let line = |account_id, amount_cents| LineDraft { account_id, amount_cents, memo: String::new() };
+    let right = EntryDraft { entry_date: day("2025-12-31"), memo: "Opening balances".into(), lines: vec![line(f.checking, 90_000), line(stock, -90_000)] };
+    let corrected = f.store.correct_entry(&f.human, f.company, page.entry.id, &right, "read from the wrong page").await.unwrap();
+    assert_eq!(expected("2026-01-31").await, 176_540);
+    assert_eq!(f.store.opening_state(f.company).await.unwrap().entry_id, Some(corrected.entry.id));
+
+    // Once reversed, they can be set again.
+    let undo = f.store.propose_reversal(&f.human, corrected.entry.id, None, "start over").await.unwrap();
+    f.store.approve_proposal(&f.human, undo.proposal.id, "").await.unwrap();
+    assert_eq!(expected("2026-01-31").await, 86_540);
+    f.store.lock_period(&f.human, f.company, day("2025-12-31")).await.unwrap();
+    assert!(set(&f.human, opening("2025-12-31", Some(stock))).await.unwrap_err().to_string().contains("before a period is locked"));
+    assert_eq!(f.store.opening_state(f.company).await.unwrap().entry_id, None);
+}
+
+#[tokio::test]
+async fn older_history_comes_in_after_opening_balances_and_they_can_make_way_for_it() {
+    use crate::OpeningBalances;
+    use skutrix_books_core::ledger::OpeningBalance;
+    let f = fixture().await;
+    import(&f).await;
+    let stock = f.account("3000").await;
+    let set = |date: &str, cents: i64, corrects_entry_id| {
+        let opening = OpeningBalances {
+            entry_date: date.parse().unwrap(),
+            balances: vec![OpeningBalance { account_id: f.checking, amount_cents: cents }],
+            rest_account_id: Some(stock),
+            corrects_entry_id,
+        };
+        let f = &f;
+        async move { f.store.record_opening_balances(&f.human, f.company, &opening, "old books").await }
+    };
+    let warned = || async { f.store.position(f.company).await.unwrap().problems.iter().any(|p| p.kind == "opening") };
+    let first = set("2025-12-31", 100_000, None).await.unwrap().entry.id;
+    let state = f.store.opening_state(f.company).await.unwrap();
+    assert_eq!((state.entry_id, state.entry_date.as_deref()), (Some(first), Some("2025-12-31")));
+    assert_eq!(state.balances.iter().map(|b| (b.account_id, b.amount_cents)).collect::<Vec<_>>(), [(f.checking, 100_000), (stock, 100_000)], "as they are shown, not as debits and credits");
+    assert!(!warned().await);
+
+    // They are corrected from their own page too, but not twice over from a page that is out of date.
+    let second = set("2025-12-31", 90_000, Some(first)).await.unwrap().entry;
+    assert_eq!(second.corrects_entry_id, Some(first));
+    assert!(matches!(set("2025-12-31", 80_000, Some(first)).await.unwrap_err(), StoreError::Conflict(_)));
+    // Neither page moves them over something that is in the books already.
+    assert!(set("2026-01-05", 90_000, Some(second.id)).await.unwrap_err().to_string().contains("count twice"));
+    let line = |account_id, amount_cents| LineDraft { account_id, amount_cents, memo: String::new() };
+    let later = EntryDraft { entry_date: "2026-02-01".parse().unwrap(), memo: "m".into(), lines: vec![line(f.checking, 90_000), line(stock, -90_000)] };
+    assert!(f.store.correct_entry(&f.human, f.company, second.id, &later, "r").await.unwrap_err().to_string().contains("count twice"));
+
+    // Nothing keeps older history out. That it counts twice is said until the balances make way.
+    let older = "Date,Description,Amount,Reference\n06/01/2025,HOSTCO,-20.00,O1\n";
+    assert_eq!(f.store.import_bank_csv(&f.human, f.company, f.bank, "2025.csv", older, &CsvOptions::default()).await.unwrap().new_transactions, 1);
+    assert!(warned().await);
+    let third = set("2025-05-31", 92_000, Some(second.id)).await.unwrap().entry.id;
+    assert!(!warned().await);
+    let history = EntryDraft { entry_date: "2024-03-01".parse().unwrap(), memo: "From the old books".into(), lines: vec![line(f.checking, 92_000), line(stock, -92_000)] };
+    f.store.record_journal_entry(&f.human, f.company, &history, "history").await.unwrap();
+    assert!(warned().await);
+    let undo = f.store.propose_reversal(&f.human, third, None, "the history is complete").await.unwrap();
+    f.store.approve_proposal(&f.human, undo.proposal.id, "").await.unwrap();
+    assert!(!warned().await);
+
+    // A locked period holds for them as for any entry.
+    let fourth = set("2024-02-29", 100, None).await.unwrap().entry.id;
+    f.store.lock_period(&f.human, f.company, "2024-12-31".parse().unwrap()).await.unwrap();
+    assert!(set("2024-02-29", 200, Some(fourth)).await.unwrap_err().to_string().contains("locked"));
+    assert_eq!(f.store.opening_state(f.company).await.unwrap().entry_id, Some(fourth), "a refused correction changes nothing");
+    assert!(f.store.verify_chain(f.company).await.unwrap().ok);
+}
+
+#[tokio::test]
+async fn an_assistants_proposal_cannot_pass_for_opening_balances() {
+    let f = fixture().await;
+    let stock = f.account("3000").await;
+    let line = |account_id, amount_cents| LineDraft { account_id, amount_cents, memo: String::new() };
+    let draft = EntryDraft { entry_date: "2025-12-31".parse().unwrap(), memo: "m".into(), lines: vec![line(f.checking, 100_000), line(stock, -100_000)] };
+    let p = f.store.propose_journal_entry(&f.maker, f.company, &draft, "r", None).await.unwrap().proposal;
+    f.store.reject_proposal(&f.reviewer, p.id, "why?").await.unwrap();
+    let mut payload = serde_json::to_value(&draft).unwrap();
+    payload["opening_balances"] = true.into();
+    f.store.revise_proposal(&f.maker, p.id, payload, "again").await.unwrap();
+    f.store.approve_proposal(&f.human, p.id, "").await.unwrap();
+    assert_eq!(f.store.opening_state(f.company).await.unwrap().entry_id, None);
+    let report = f.store.reconciliation_report(f.company, f.bank, "2026-01-31".parse().unwrap(), None).await.unwrap();
+    assert_eq!((report.in_books_not_at_bank.len(), report.expected_statement_cents), (1, 0));
 }
 
 #[tokio::test]

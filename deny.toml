@@ -10,9 +10,6 @@ unmaintained = "workspace"
 ignore = [
     # chrono is no longer maintained. No known flaw; it is used in every crate, so moving to jiff or time is a change of its own.
     { id = "RUSTSEC-2026-0543", reason = "no vulnerability; to be replaced in a separate change" },
-    # zbus, on Linux only: another program of the same computer can cut the app off from D-Bus until it restarts. No data is exposed.
-    # Fixed in zbus 6.9, but keyring 4 and tauri-plugin-single-instance 2 need zbus 5. Remove this when both have moved to 6.
-    { id = "RUSTSEC-2026-0724", reason = "no fixed version that our dependencies accept" },
 ]
 
 [licenses]
