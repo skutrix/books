@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use skutrix_books_core::bankcsv::CsvOptions;
 use skutrix_books_core::ledger::{AccountDraft, BatchDraft, EntryDraft, LineDraft};
+use skutrix_books_core::salestax::{TaxCategory, RATE_MISSING};
 use skutrix_books_core::policy::{allowed, Action};
 use skutrix_books_core::question::{Choice, Question};
 use skutrix_books_core::rules::RuleDraft;
@@ -67,8 +68,9 @@ Vendors
 - check_vendor fetches new invoices from a vendor the owner has connected. A vendor's website and credentials are the owner's to set.
 
 Invoices the company sends
-- list_customers shows who the company bills, what each owes, and the products and tax rates an invoice can use. add_customer adds one and update_customer changes one; give the other names it goes by, as the bank writes them, because deposits are recognized by them. save_product adds a product or changes its text, price, account or tax. Change these when the owner asks, or a document the owner pointed you to says so. Invoices already written keep what they say.
+- list_customers shows who the company bills, what each owes, and the products and tax rates an invoice can use. add_customer adds one and update_customer changes one; give the other names it goes by, as the bank writes them, because deposits are recognized by them. save_product adds a product or changes its text, price, account, tax category or tax. Change these when the owner asks, or a document the owner pointed you to says so. Invoices already written keep what they say.
 - draft_invoice writes a draft, or changes one of your own. Take prices from the products or from what the owner told you, never from a guess. Only the owner issues an invoice, makes its payment link, sends it by email, voids it, gives a credit note, and changes tax rates and the look of the invoice.
+- The app settles the sales tax of an invoice line itself: the product's tax_category and the customer's state say whether it is taxed, and the address says how much. Leave tax_rate_id and tax_auto out for that. A line whose tax_open is not null is not settled, and the owner cannot issue the invoice until it is: tell them what it says. Set the tax_category of a product when it is clear what it is, and ask when it is not. Whether a category is taxed in a state is only for the owner to answer. look_up_sales_tax gives the rate at a customer's address and what is taxed there, with notes to pass on.
 - A deposit that pays an invoice is booked to that invoice, never to an income account: the income is already counted through the invoice, or is counted by the payment itself when the books are kept on the cash basis. When the bank's words give the invoice number or the customer and the amount fits, this happens by itself.
 - With with_candidates, list_bank_transactions gives 'invoice_candidates' for a deposit that may pay an invoice. Use propose_invoice_payment when the evidence shows which. The same amount alone is not evidence: if only the amount fits, leave the line and say which invoices it could be.
 - get_invoice shows an invoice's payment link under 'pay_link' and what was sent under 'emails'. A line on a payment platform that names an invoice with a payment link belongs to that invoice, not to sales or refunds.
@@ -227,9 +229,20 @@ const TOOLS: &[ToolSpec] = &[
             "description": { "type": "string", "description": "The text on the invoice line. Without it the name is used." },
             "unit_price_cents": { "type": "integer", "description": "The price of one, before tax." },
             "account_id": { "type": "integer", "description": "The income account, when it is not the usual one for invoices. 0 goes back to the usual one." },
-            "tax_rate_id": { "type": "integer", "description": "A tax rate from list_customers. 0 for none." },
+            "tax_rate_id": { "type": "integer", "description": "A tax rate from list_customers. 0 for none. Used only by a company that looks up no rates." },
+            "tax_category": { "type": "string", "enum": TaxCategory::ALL.map(TaxCategory::as_str), "description": "What it is for sales tax. 'services' includes custom software and other custom work, 'software' is ready-made. 'untaxed' only when the owner says it is never taxed." },
             "is_active": { "type": "boolean", "description": "False stops offering it for new invoices." }
         }), &[]),
+    },
+    ToolSpec {
+        name: "look_up_sales_tax",
+        needs: Action::Propose,
+        description: "The sales tax rate at a customer's address, from the source the owner chose for that state. May send the address to that source. 'rate_ppm' is in parts per million: 88750 is 8.875%. 'taxed' says for each tax category whether it is taxed in that state, null when the owner has not said. 'notes' say what to check. Draft invoices look it up by themselves.",
+        schema: || object(json!({
+            "company_id": company_prop(),
+            "customer_id": { "type": "integer" },
+            "issue_date": { "type": "string", "description": "The date of the invoice, YYYY-MM-DD. Defaults to today." }
+        }), &["customer_id"]),
     },
     ToolSpec {
         name: "list_invoices",
@@ -246,7 +259,7 @@ const TOOLS: &[ToolSpec] = &[
     ToolSpec {
         name: "draft_invoice",
         needs: Action::Propose,
-        description: "Write a draft invoice, or replace one you wrote by giving its invoice_id. A draft changes nothing in the books and has no number: the owner reads it and issues it. A line that names a product takes the product's description, price, account and tax unless you give them.",
+        description: "Write a draft invoice, or replace one you wrote by giving its invoice_id. A draft changes nothing in the books and has no number: the owner reads it and issues it. A line that names a product takes the product's description, price and account unless you give them. The app works out each line's sales tax, and may send the customer's address to the source the owner chose for that state. 'tax_open' on a line says why its tax is not settled, and 'sales_tax_problem' why the rate could not be looked up.",
         schema: || object(json!({
             "company_id": company_prop(),
             "invoice_id": { "type": "integer", "description": "Your earlier draft, to replace." },
@@ -265,7 +278,9 @@ const TOOLS: &[ToolSpec] = &[
                         "quantity": { "type": "integer", "description": "In thousandths: 1000 is one, 1500 is one and a half." },
                         "unit_price_cents": { "type": "integer", "description": "The price of one, before tax." },
                         "account_id": { "type": "integer", "description": "The income account, when it is not the usual one for invoices." },
-                        "tax_rate_id": { "type": "integer" }
+                        "tax_rate_id": { "type": "integer", "description": "Only when the owner named the rate. Leave out and the app works out the tax." },
+                        "tax_auto": { "type": "boolean", "description": "False without tax_rate_id means no tax, only when the owner said so." },
+                        "tax_category": { "type": "string", "enum": TaxCategory::ALL.map(TaxCategory::as_str), "description": "What is sold, when no product says it." }
                     },
                     "required": ["quantity"],
                     "additionalProperties": false
@@ -908,6 +923,7 @@ struct Args {
     customer_id: Option<i64>,
     product_id: Option<i64>,
     tax_rate_id: Option<i64>,
+    tax_category: Option<TaxCategory>,
     unit_price_cents: Option<i64>,
     description: Option<String>,
     tax_exempt: Option<bool>,
@@ -1033,6 +1049,7 @@ pub struct BooksMcp {
     pub connections: crate::connectors::Connections,
     pub mailboxes: crate::mailboxes::Mailboxes,
     pub vendors: crate::vendorfeeds::VendorFeeds,
+    pub taxes: crate::salestax::SalesTaxes,
     pub live: crate::live::Live,
 }
 
@@ -1490,6 +1507,7 @@ impl BooksMcp {
                         unit_price_cents: need(a.unit_price_cents, "unit_price_cents")?,
                         account_id: chosen(a.account_id, None),
                         tax_rate_id: chosen(a.tax_rate_id, None),
+                        tax_category: a.tax_category,
                         is_active: a.is_active,
                     },
                     Some(id) => {
@@ -1500,11 +1518,16 @@ impl BooksMcp {
                             unit_price_cents: a.unit_price_cents.unwrap_or(now.unit_price_cents),
                             account_id: chosen(a.account_id, now.account_id),
                             tax_rate_id: chosen(a.tax_rate_id, now.tax_rate_id),
+                            tax_category: a.tax_category.or(now.tax_category.as_deref().map(TaxCategory::parse).transpose()?),
                             is_active: a.is_active.or(Some(now.is_active)),
                         }
                     }
                 };
                 out(store.save_product(actor, company, a.product_id, &draft).await?)
+            }
+            "look_up_sales_tax" => {
+                let today = crate::invoicing::today();
+                out(self.taxes.look_up(store, actor, self.company(a.company_id).await?, need(a.customer_id, "customer_id")?, a.issue_date.unwrap_or(today), today).await?)
             }
             "list_invoices" => {
                 let company = self.company(a.company_id).await?;
@@ -1524,7 +1547,18 @@ impl BooksMcp {
                     note: a.note.unwrap_or_default(),
                     lines: need(a.invoice_lines, "invoice_lines")?,
                 };
-                out(store.save_invoice_draft(actor, self.company(a.company_id).await?, a.invoice_id, &draft, today).await?)
+                let company = self.company(a.company_id).await?;
+                let mut page = store.save_invoice_draft(actor, company, a.invoice_id, &draft, today).await?;
+                let mut problem = None;
+                if page.lines.iter().any(|l| l.tax_open.as_deref() == Some(RATE_MISSING)) {
+                    match self.taxes.look_up(store, actor, company, draft.customer_id, draft.issue_date, today).await {
+                        Ok(_) => page = store.save_invoice_draft(actor, company, Some(page.invoice.id), &draft, today).await?,
+                        Err(e) => problem = Some(e.to_string()),
+                    }
+                }
+                let mut answer = json!(page);
+                answer["sales_tax_problem"] = json!(problem);
+                out(answer)
             }
             "propose_invoice_payment" => out(store
                 .propose_invoice_payment(actor, self.company(a.company_id).await?, need(a.bank_transaction_id, "bank_transaction_id")?, a.customer_id, &need(a.invoices, "invoices")?, &need(a.rationale, "rationale")?)

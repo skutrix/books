@@ -11,7 +11,7 @@ use reqwest::{Client, StatusCode};
 use serde_json::{json, Value};
 
 fn config(dir: &Path) -> Config {
-    Config { data_dir: dir.to_path_buf(), addr: SocketAddr::from(([127, 0, 0, 1], 0)), web_dir: None, run_harness: false, secrets: None, connectors: None, vendor_feeds: None, mail: None, smtp: None, clis: None, shell: None, releases: None }
+    Config { data_dir: dir.to_path_buf(), addr: SocketAddr::from(([127, 0, 0, 1], 0)), web_dir: None, run_harness: false, secrets: None, connectors: None, vendor_feeds: None, tax_providers: None, mail: None, smtp: None, clis: None, shell: None, releases: None }
 }
 
 async fn call(running: &Running, token: &str, method: &str, path: &str, body: Option<Value>) -> (StatusCode, Value) {

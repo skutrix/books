@@ -54,6 +54,7 @@ Amounts are integer cents. In journal lines a debit is positive and a credit is 
 | A payment platform | A description | `PLATFORMS` (`core/src/platforms.rs`) |
 | A bank statement layout, to read it without an agent | `StatementReader` | `READERS` (`core/src/statements.rs`) |
 | Invoices from a vendor's API | `DocumentConnector` in `crates/server/src/vendorfeeds/` | `vendorfeeds::standard` |
+| A source of sales tax rates | `TaxProvider` in `crates/server/src/salestax/` | `salestax::standard` |
 | Where a vendor keeps its invoices | An entry | `core/src/fetchguide.rs` |
 
 [Reference](reference.md) explains each of these in use.

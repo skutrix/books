@@ -349,7 +349,7 @@ fn lay_out(paper: &Paper, logo: Option<&Image>) -> Vec<Vec<Mark>> {
     p.make_room(LINE * (paper.taxes.len() as f32 + 1.0) + 34.0);
     if !paper.taxes.is_empty() {
         let mut rows = vec![("Before tax".to_string(), paper.net_cents)];
-        rows.extend(paper.taxes.iter().map(|t| (format!("{} {}", t.name, percent(t.rate_ppm)), t.tax_cents)));
+        rows.extend(paper.taxes.iter().map(|t| (format!("{} ({})", t.name, percent(t.rate_ppm)), t.tax_cents)));
         for (label, cents) in rows {
             let lines = REGULAR.wrap(&label, BODY, RIGHT - FACTS - 80.0);
             p.right(RIGHT, &REGULAR, BODY, INK, &dollars(cents));
@@ -507,7 +507,7 @@ mod tests {
     fn everything_on_the_paper_can_be_read_from_the_pdf() {
         let pdf = render(&paper(1)).unwrap();
         let text = text_of(&pdf);
-        for shown in ["Acme Inc", "Zoë Łukasz & Σία", "INV-1001", "March 1, 2026", "March 31, 2026", "PO 77", "Consulting day 1", "1.5", "$1,000.00", "$1,500.00", "State 8.875%", "$133.13", "$1,633.13", "How to pay", "Example Bank", "Pay online with Stripe", "https://pay.example.com/an-invented-link"] {
+        for shown in ["Acme Inc", "Zoë Łukasz & Σία", "INV-1001", "March 1, 2026", "March 31, 2026", "PO 77", "Consulting day 1", "1.5", "$1,000.00", "$1,500.00", "State (8.875%)", "$133.13", "$1,633.13", "How to pay", "Example Bank", "Pay online with Stripe", "https://pay.example.com/an-invented-link"] {
             assert!(text.contains(shown), "{shown} is not in: {text}");
         }
         assert_eq!(pdf, render(&paper(1)).unwrap());

@@ -200,13 +200,13 @@ A vendor with a supported service can be connected so its invoices arrive on the
 
 ## Invoices
 
-The Invoices page holds customers, products with prices, sales tax rates, and the invoices the company sends. The rules are in `crates/core/src/invoices.rs`.
+The Invoices page holds customers, products with prices and tax categories, sales tax rates, and the invoices the company sends. The rules are in `crates/core/src/invoices.rs`.
 
 - **Draft, then issued.** The owner or an assistant writes a draft, which changes nothing in the books. Only the owner issues it. It then gets the next number, without gaps, and never changes: a mistake is fixed by voiding it or with a credit note, and both keep their numbers.
 - **Assistants** can add and change customers, products and prices, write drafts, and open these pages in the app. Tax rates, the invoice settings, issuing, voiding, credit notes and recorded payments are the owner's. A customer's tax number is not shown to them.
 - **The PDF** is drawn by the app (`crates/server/src/invoicepdf.rs`) with the logo, address, color, payment instructions and small print of the invoice settings, and saved with "Save as PDF". It is kept when the invoice is issued, so every later copy is the same file. Only a payment link that is added later gives the invoice a second PDF, the same but with the link; the first stays on record. The font covers Latin, Greek and Cyrillic; an invoice with other letters is not issued, and the message names the character.
 - **When it counts as income** follows the company's tax basis at the time it is issued. On the cash basis nothing is booked until it is paid; then the payment is divided over the lines' income accounts and sales tax. On the accrual basis it is booked on its date against "Accounts Receivable", and a payment settles that. Sales tax is a liability either way, never income.
-- **Sales tax** is added up for each rate over the whole invoice and rounded once. The owner enters the rates. The app does not know which rate applies where.
+- **Sales tax** is added up for each rate over the whole invoice and rounded once. In the states the owner adds, the app settles the tax of each line by what is sold, where, and the customer's address (see below). Elsewhere the owner enters the rates. The invoice prints "Sales tax (8.75%)", and each line keeps the place the rate is for.
 - **Payments.** A deposit whose bank text holds an invoice's number, or its customer's name, pays that invoice by itself when the amount is exactly what is owed and no other invoice fits. A deposit that names a customer or an invoice but does not fit is left for someone to look at, and no rule books it. The same amount alone is never enough: the invoice shows such a deposit, the bank line has "Pays an invoice", and an assistant can propose it. Checks and cash are entered on the invoice, and the bank's line is linked when it comes.
 - **Too much paid** becomes the customer's credit, a liability. It can pay another invoice or go back to the customer.
 - **Credit notes** take something off, line by line, with the tax that belongs to it. What was already paid for it becomes the customer's credit.
@@ -215,6 +215,29 @@ The Invoices page holds customers, products with prices, sales tax rates, and th
 - **Pay with Stripe** is off until the owner turns it on in the invoice settings, with a second restricted key that can only write Payment Links. The owner then chooses for each invoice whether to add a link, when issuing it or later. The link can be clicked on the PDF. Stripe gets the invoice's number, the company's name and the amount, never the customer. A link takes one payment of what is owed, and is closed when the invoice is paid another way, credited or voided. The payment comes in with the Stripe account's other lines (`crates/server/src/paylinks.rs`) and pays the invoice when it holds the number and the exact amount, so it is not counted as a sale as well. A line that names such an invoice and does not fit, a refund among them, waits for the owner.
 - **Sending by email** is off until the owner turns it on in the invoice settings, for a mailbox that is connected already. The invoice goes over SMTP, always encrypted, with its PDF attached. When the invoice has a payment link, the text offers to pay with it; when it has none, the panel says so and can add one. The owner reads and can change each email before pressing Send; assistants cannot send. The app writes a reminder instead once an invoice that was sent is late. What was sent, to whom and when stays with the invoice. If the mail server gives no answer, the message says to look in the sent mail first (`crates/server/src/mailsend.rs`).
 - The company's own invoice PDFs are turned away as documents, so they are not taken for bills.
+
+### Sales tax sources
+
+Under "Products and taxes" the owner adds the states they collect sales tax in, and the app takes each state's official source. Adding a state is also the consent to use it. Nothing is looked up, and nothing is sent, for a state that is not there. A line that is left to the app ("Auto") is settled in this order:
+
+1. A customer who pays no sales tax, or is in a state the owner did not add, is charged none. When the product has a rate of its own from before, the app asks instead.
+2. The product's **tax category** (physical goods, food, clothing, software, digital downloads, services, shipping, never taxed) and the state say whether it is taxed. Goods are, unless the owner says otherwise. For the rest the invoice asks the owner once and keeps the answer for that state. The app ships no verdicts of its own, only notes on what a state has published and a link to it.
+3. Only then is the address looked up. The rate is kept in the books for that address and month, so the same address is not sent for every invoice.
+
+When something is missing the line says what, is not counted as untaxed, and the invoice cannot be issued. A tax the owner picked on a line is never replaced. Issuing checks a draft once more and refuses when its tax would come out differently by now. An issued invoice never changes. Assistants can set a product's category and look a rate up with `look_up_sales_tax`; what is taxed where, and the states, are the owner's. An answer has no start date, so when a state changes its rules the owner changes the answer when invoices are dated after that.
+
+| Source | States | What leaves the computer |
+|---|---|---|
+| The state's published files | The 24 states of the [Streamlined Sales Tax Agreement](https://www.streamlinedsalestax.org/quick-links/r-b-files): AR, GA, IA, IN, KS, KY, MI, MN, NC, ND, NE, NJ, NV, OH, OK, RI, SD, TN, UT, VT, WA, WI, WV, WY | Nothing about the customer. The state's files are downloaded to `sales-tax` in the books folder and read there. |
+| [California's rate service](https://services.maps.cdtfa.ca.gov/) | CA | The street, city and ZIP code of a customer who is sold something taxed, once for each address and month |
+| [Washington's address look-up](https://dor.wa.gov/wa-sales-tax-rate-lookup-url-interface) | WA | The same, when the owner chooses it instead of the files |
+
+- The customer's address has to end with the city, state and ZIP code. The files are searched by street address, then by ZIP code with its four further digits, then by ZIP code. A ZIP code that has several rates is not enough, and the app asks for the four digits. When they are there and the files do not list them, the answer is the lowest rate of the ZIP code, as the states' own rule says, with a note.
+- Files give the rate on the invoice's date. The two services know only the current quarter, and an invoice dated in another one is refused.
+- In Ohio, Tennessee and Utah a company in the same state gets the rate at its own address, from the invoice settings, because those states usually go by the seller for sales within the state. The answer says so.
+- When a source gives no rate, or more than one, the app says so and does not choose.
+
+To add a source, implement `TaxProvider` in `crates/server/src/salestax/` and list it in `salestax::standard`. It says which states it covers and what it is sent, and the settings, the invoice and the assistants' tool offer it. The functions that read what a source answers are in `crates/core/src/salestax.rs`.
 
 ## Agent jobs
 

@@ -2,6 +2,7 @@
 
 use skutrix_books_core::invoices::{Tax, CUSTOMER_CREDITS, INVOICE_SALES, RECEIVABLE};
 use skutrix_books_core::platforms::{AccountNeed, SALES_TAX};
+use skutrix_books_core::salestax::TaxCategory;
 use skutrix_books_core::policy::{ensure, Action};
 use skutrix_books_core::{Actor, CoreError};
 use serde::{Deserialize, Serialize};
@@ -69,7 +70,10 @@ pub struct ProductDraft {
     pub description: String,
     pub unit_price_cents: i64,
     pub account_id: Option<i64>,
+    /// The tax it has where rates are not looked up.
     pub tax_rate_id: Option<i64>,
+    /// What it is for sales tax. With the customer's state it settles whether a line is taxed.
+    pub tax_category: Option<TaxCategory>,
     pub is_active: Option<bool>,
 }
 
@@ -81,6 +85,7 @@ pub struct Product {
     pub unit_price_cents: i64,
     pub account_id: Option<i64>,
     pub tax_rate_id: Option<i64>,
+    pub tax_category: Option<String>,
     pub is_active: bool,
 }
 
@@ -463,8 +468,8 @@ impl Store {
             tax_rate_here(&mut tx, company_id, rate).await?;
         }
         let saved: Option<Product> = sqlx::query_as(match id {
-            None => "INSERT INTO products (company_id, name, description, unit_price_cents, account_id, tax_rate_id, is_active) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) RETURNING *",
-            Some(_) => "UPDATE products SET name = ?2, description = ?3, unit_price_cents = ?4, account_id = ?5, tax_rate_id = ?6, is_active = ?7 WHERE company_id = ?1 AND id = ?8 RETURNING *",
+            None => "INSERT INTO products (company_id, name, description, unit_price_cents, account_id, tax_rate_id, is_active, tax_category) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?9) RETURNING *",
+            Some(_) => "UPDATE products SET name = ?2, description = ?3, unit_price_cents = ?4, account_id = ?5, tax_rate_id = ?6, is_active = ?7, tax_category = ?9 WHERE company_id = ?1 AND id = ?8 RETURNING *",
         })
         .bind(company_id)
         .bind(&name)
@@ -474,6 +479,7 @@ impl Store {
         .bind(draft.tax_rate_id)
         .bind(draft.is_active.unwrap_or(true))
         .bind(id)
+        .bind(draft.tax_category.map(TaxCategory::as_str))
         .fetch_optional(&mut *tx)
         .await
         .map_err(taken("product", &name))?;

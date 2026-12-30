@@ -151,6 +151,7 @@ impl World {
             secrets: Some(secrets.clone()),
             connectors: Some(vec![Arc::new(skutrix_books_server::connectors::stripe::StripeApi::new(stripe))]),
             vendor_feeds: None,
+            tax_providers: None,
             mail: None,
             smtp: None,
             clis: None,
