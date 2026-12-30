@@ -133,6 +133,24 @@ However it was read, a statement is then placed in the books the same way:
 - Lines already imported gain `details`; lines the books lack are imported. A later export of the same period adds nothing twice. An amount that contradicts the books stops everything.
 - When the books agree with the closing balance, the reconciliation is recorded; otherwise the result says why not.
 
+## Entries made by hand
+
+The owner can write an entry on the Journal page, with "New entry", for what no bank line shows: two or more lines, each a debit or a credit to one account, that come to the same total on both sides. It posts at once and needs a reason, which is kept with it as a proposal that the owner made and approved. An entry that does not balance, uses an inactive account or is dated in a locked period is refused, and nothing of it is kept.
+
+If an imported bank line of the same amount and about the same date is still open, and nothing else fits, the entry is linked to it as usual, so it is not booked twice. Assistants cannot post entries this way. They propose them (`propose_journal_entry`), and another session reviews them.
+
+A payment that was for several things is divided under Transactions, with "Split": each part gets an account and an amount, and the parts must add up to the payment. What was taken off, such as a fee kept back from a deposit, gets a minus. It is one entry, dated as the bank line, posted and refused by the same rules.
+
+## Opening balances
+
+Books that take over from other software, or from none, start with what each account stood at. The owner enters that once on the Accounts page, under "Opening balances": the day, an amount for each account as it is usually shown, and where the figures come from. It becomes one entry.
+
+- When the amounts do not balance, the page says by how much. The difference is booked only when the owner names the equity account it belongs to.
+- The day has to be before every other entry and bank line in the books, since the balances of a day include what happened until then. Income and expenses are entered only when the books take over partway through a year.
+- Older history can still be brought in afterwards. If it reaches back to the day of the balances or before, both count, and Home and the page say so until the owner moves the balances to the day before the history starts, or removes them because the history is complete.
+- Reconciling counts these balances as money the bank had on that day, so an account can be reconciled from its first imported statement on. This holds only for opening balances set on this page: an entry that an assistant proposed for the purpose does not count as one.
+- Later the same page corrects the balances or their day. It is a correction like any other: the entry is reversed and a new one posted in its place, with the reason. "Remove" reverses it. Once their day is in a locked period, the balances stay as they are, and an adjusting entry on a later day puts them right.
+
 ## Reconciling to statements
 
 Every statement that has been read is tracked and compared with the books again whenever they are looked at (`list_statement_reconciliations`, the Reconcile tab under Transactions, and "Statements that do not reconcile" on the Review page). The comparison is made by fixed rules:
@@ -255,3 +273,12 @@ The Claude desktop app, Cowork included, starts local MCP servers instead of cal
 | interactive | Read, import, propose, revise, withdraw (no approvals) |
 
 Every agent should call `get_guide` first; it returns the conventions and the procedure for its role.
+
+## History from other software
+
+An assistant with a browser can copy the entries of past years from other accounting software. [Move from other software](https://skutrix.github.io/books/move/) has the steps and the prompt, with QuickBooks Online as the example.
+
+- Entries come in with `propose_journal_batch`: up to 1,000 in a batch, reviewed and posted together, all or none. No documents are asked for.
+- The same batch sent twice is not noticed and would be posted twice. The sender has to look first, in `list_proposals` for the batch's source and in `account_register` for the period.
+- `list_journal` returns the entries posted last, at most 1,000, and takes no dates. `account_register` does.
+- Bank lines that are already imported are not linked when a batch is posted. That happens at the next import, or with `match_bank_transaction`.

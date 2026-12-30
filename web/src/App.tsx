@@ -34,6 +34,8 @@ import { InvoicePage } from './pages/InvoicePage'
 import { CustomerPage, Invoices } from './pages/Invoices'
 import { InvoiceSettingsPage } from './pages/InvoiceSettings'
 import { Journal } from './pages/Journal'
+import { NewEntry } from './pages/NewEntry'
+import { OpeningBalances } from './pages/OpeningBalances'
 import { Platforms } from './pages/Platforms'
 import { Reports } from './pages/Reports'
 import { Review } from './pages/Review'
@@ -238,8 +240,10 @@ function Page({ company, path }: { company: Company; path: string }) {
     case 'documents':
       return id ? <DocumentPage key={id} company={company} id={id} /> : <Documents company={company} view={a} />
     case 'accounts':
+      if (a === 'opening') return <OpeningBalances company={company} />
       return id ? <AccountPage key={id} company={company} id={id} /> : <Accounts company={company} />
     case 'journal':
+      if (a === 'new') return <NewEntry company={company} />
       return id ? <EntryPage key={id} company={company} entryId={id} /> : <Journal company={company} />
     case 'reports':
       return <Reports company={company} view={a} />
