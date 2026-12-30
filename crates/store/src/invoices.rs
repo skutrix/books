@@ -10,6 +10,7 @@ use skutrix_books_core::invoices::{combine, credit_totals, reallocate, state_of,
 use skutrix_books_core::ledger::{EntryDraft, LineDraft};
 use skutrix_books_core::money::format_cents;
 use skutrix_books_core::policy::{ensure, Action};
+use skutrix_books_core::salestax::{LineTax, TaxCategory};
 use skutrix_books_core::{Actor, Role, TaxBasis};
 use chrono::{Days, NaiveDate};
 use serde::de::DeserializeOwned;
@@ -20,6 +21,7 @@ use sqlx::{FromRow, SqliteConnection};
 use crate::customers::{account_for, account_of_kind, block, invalid, next_number, settings, Uses};
 use crate::journal::{post_entry, post_entry_reversing};
 use crate::platforms::{locked_through, parse_day};
+use crate::salestax::Automatic;
 use crate::{not_found, now, InvoiceDeposit, InvoiceEmail, InvoicePayment, InvoiceSettings, PayLink, Store, StoreError, StoreResult};
 
 #[derive(Debug, Clone, Deserialize)]
@@ -34,6 +36,10 @@ pub struct InvoiceLineDraft {
     /// The income account. Left out, it is the one in the invoice settings.
     pub account_id: Option<i64>,
     pub tax_rate_id: Option<i64>,
+    /// Whether the app settles the tax. Left out, it does so unless `tax_rate_id` names a rate.
+    pub tax_auto: Option<bool>,
+    /// What is sold, when it is not what the product says.
+    pub tax_category: Option<TaxCategory>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -61,6 +67,13 @@ pub struct InvoiceLine {
     pub tax_rate_id: Option<i64>,
     pub tax_name: Option<String>,
     pub tax_ppm: Option<i64>,
+    pub tax_category: Option<String>,
+    /// Whether the app settled the tax, and not a person.
+    pub tax_auto: bool,
+    /// Where the rate that was looked up applies.
+    pub tax_place: Option<String>,
+    /// Why the tax is not settled yet. Until it is, the invoice is not issued.
+    pub tax_open: Option<String>,
     /// Taken off by credit notes that count, before tax.
     pub credited_cents: i64,
 }
@@ -531,6 +544,7 @@ impl Store {
                 return Err(StoreError::Conflict(format!("{} has been issued already", draft.called())));
             }
             let lines = lines_of(&mut tx, id).await?;
+            ensure_tax_settled(&mut tx, company_id, &draft, &lines).await?;
             let sales = if lines.iter().any(|l| l.account_id.is_none()) { account_for(&mut tx, company_id, Uses::Sales, true).await? } else { 0 };
             for account in lines.iter().filter_map(|l| l.account_id) {
                 account_of_kind(&mut tx, company_id, account, &["income"]).await?;
@@ -758,9 +772,44 @@ fn file_key(of: PaperOf) -> (&'static str, i64) {
     }
 }
 
+/// Settles the tax of a line that was left to the app.
+async fn settle(conn: &mut SqliteConnection, company_id: i64, automatic: &Automatic, line: &mut InvoiceLine) -> StoreResult<()> {
+    let of_product: Option<(i64, String, i64)> =
+        sqlx::query_as("SELECT t.id, t.name, t.rate_ppm FROM products p JOIN tax_rates t ON t.id = p.tax_rate_id WHERE p.id = ?1 AND p.company_id = ?2").bind(line.product_id).bind(company_id).fetch_optional(conn).await?;
+    (line.tax_rate_id, line.tax_name, line.tax_ppm, line.tax_place, line.tax_open) = (None, None, None, None, None);
+    match automatic.line(line.tax_category.as_deref(), of_product.is_some())? {
+        LineTax::None => {}
+        LineTax::OfProduct => {
+            if let Some((id, name, ppm)) = of_product {
+                (line.tax_rate_id, line.tax_name, line.tax_ppm) = (Some(id), Some(name), Some(ppm));
+            }
+        }
+        LineTax::Rate { rate_ppm, place } => (line.tax_name, line.tax_ppm, line.tax_place) = (Some("Sales tax".into()), Some(rate_ppm), Some(place)),
+        LineTax::Open(why) => line.tax_open = Some(why),
+    }
+    Ok(())
+}
+
+/// An invoice is issued with the tax its draft shows, so a draft whose tax is open, or would come out differently
+/// by now, goes back to the owner.
+async fn ensure_tax_settled(conn: &mut SqliteConnection, company_id: i64, draft: &InvoiceRow, lines: &[InvoiceLine]) -> StoreResult<()> {
+    let automatic = Automatic::load(conn, company_id, draft.customer_id, parse_day(&draft.issue_date)?).await?;
+    for (i, line) in lines.iter().enumerate().filter(|(_, l)| l.tax_auto) {
+        if let Some(why) = &line.tax_open {
+            return Err(StoreError::Conflict(format!("the sales tax of line {} is not settled: {why}. Edit the draft to settle it", i + 1)));
+        }
+        let mut now = line.clone();
+        settle(conn, company_id, &automatic, &mut now).await?;
+        if (now.tax(), now.tax_open) != (line.tax(), None) {
+            return Err(StoreError::Conflict(format!("the sales tax of line {} has changed since this draft was saved. Edit the draft, check the tax and save it again", i + 1)));
+        }
+    }
+    Ok(())
+}
+
 async fn write_draft(conn: &mut SqliteConnection, actor: &Actor, company_id: i64, id: Option<i64>, draft: &InvoiceDraft) -> StoreResult<i64> {
-    let customer: Option<(Option<i64>, bool)> = sqlx::query_as("SELECT terms_days, tax_exempt FROM customers WHERE id = ?1 AND company_id = ?2").bind(draft.customer_id).bind(company_id).fetch_optional(&mut *conn).await?;
-    let Some((terms, exempt)) = customer else { return not_found(format!("customer {}", draft.customer_id)) };
+    let customer: Option<Option<i64>> = sqlx::query_scalar("SELECT terms_days FROM customers WHERE id = ?1 AND company_id = ?2").bind(draft.customer_id).bind(company_id).fetch_optional(&mut *conn).await?;
+    let Some(terms) = customer else { return not_found(format!("customer {}", draft.customer_id)) };
     let (settings, _) = settings(conn, company_id).await?;
     let due = match draft.due_date {
         Some(due) => due,
@@ -772,6 +821,7 @@ async fn write_draft(conn: &mut SqliteConnection, actor: &Actor, company_id: i64
     if due < draft.issue_date {
         return invalid("the invoice is due before its own date");
     }
+    let automatic = Automatic::load(conn, company_id, draft.customer_id, draft.issue_date).await?;
     let mut lines = Vec::new();
     for (i, given) in draft.lines.iter().enumerate() {
         let mut line = InvoiceLine {
@@ -782,18 +832,24 @@ async fn write_draft(conn: &mut SqliteConnection, actor: &Actor, company_id: i64
             unit_price_cents: given.unit_price_cents.unwrap_or(0),
             amount_cents: 0,
             account_id: given.account_id,
-            tax_rate_id: given.tax_rate_id,
+            tax_rate_id: given.tax_rate_id.filter(|_| given.tax_auto != Some(true)),
             tax_name: None,
             tax_ppm: None,
+            tax_category: given.tax_category.map(|c| c.as_str().to_string()),
+            tax_auto: given.tax_auto.unwrap_or(given.tax_rate_id.is_none()),
+            tax_place: None,
+            tax_open: None,
             credited_cents: 0,
         };
         if let Some(product_id) = given.product_id {
             let product: Option<crate::Product> = sqlx::query_as("SELECT * FROM products WHERE id = ?1 AND company_id = ?2").bind(product_id).bind(company_id).fetch_optional(&mut *conn).await?;
             let Some(product) = product else { return not_found(format!("product {product_id}")) };
+            if line.tax_category.is_none() {
+                line.tax_category = product.tax_category.clone();
+            }
             if given.unit_price_cents.is_none() {
                 line.unit_price_cents = product.unit_price_cents;
                 line.account_id = given.account_id.or(product.account_id);
-                line.tax_rate_id = given.tax_rate_id.or(product.tax_rate_id).filter(|_| !exempt);
                 if line.description.is_empty() {
                     line.description = if product.description.is_empty() { product.name } else { product.description };
                 }
@@ -807,7 +863,9 @@ async fn write_draft(conn: &mut SqliteConnection, actor: &Actor, company_id: i64
         if let Some(account) = line.account_id {
             account_of_kind(conn, company_id, account, &["income"]).await?;
         }
-        if let Some(rate) = line.tax_rate_id {
+        if line.tax_auto {
+            settle(conn, company_id, &automatic, &mut line).await?;
+        } else if let Some(rate) = line.tax_rate_id {
             let rate: Option<(String, i64)> = sqlx::query_as("SELECT name, rate_ppm FROM tax_rates WHERE id = ?1 AND company_id = ?2").bind(rate).bind(company_id).fetch_optional(&mut *conn).await?;
             let Some((name, ppm)) = rate else { return not_found(format!("the tax rate of line {}", i + 1)) };
             (line.tax_name, line.tax_ppm) = (Some(name), Some(ppm));
@@ -857,8 +915,8 @@ async fn write_draft(conn: &mut SqliteConnection, actor: &Actor, company_id: i64
         .await?;
     for (i, (line, priced)) in lines.iter().zip(&priced).enumerate() {
         sqlx::query(
-            "INSERT INTO invoice_lines (invoice_id, line_no, product_id, description, quantity, unit_price_cents, amount_cents, account_id, tax_rate_id, tax_name, tax_ppm)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            "INSERT INTO invoice_lines (invoice_id, line_no, product_id, description, quantity, unit_price_cents, amount_cents, account_id, tax_rate_id, tax_name, tax_ppm, tax_category, tax_auto, tax_place, tax_open)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
         )
         .bind(id)
         .bind(i as i64 + 1)
@@ -871,6 +929,10 @@ async fn write_draft(conn: &mut SqliteConnection, actor: &Actor, company_id: i64
         .bind(line.tax_rate_id)
         .bind(&line.tax_name)
         .bind(line.tax_ppm)
+        .bind(&line.tax_category)
+        .bind(line.tax_auto)
+        .bind(&line.tax_place)
+        .bind(&line.tax_open)
         .execute(&mut *conn)
         .await?;
     }

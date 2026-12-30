@@ -69,7 +69,7 @@ pub use invoices::{BillTo, CreditLine, CreditNote, CreditNoteDraft, Invoice, Inv
 pub use mailbox::{MailIgnore, Mailbox, MailboxCheck, MailboxMessage, NewMailbox};
 pub use missing::{AccountDocumentRule, MissingDocument, MissingFilter, MissingReport, UndocumentedEntry};
 pub use register::{AccountRegister, MonthCount, RegisterFilter, RegisterLine};
-pub use salestax::SalesTaxSource;
+pub use salestax::{SalesTaxRule, SalesTaxSource};
 pub use statements::{ReadingFacts, StatementOutcome};
 pub use stmtcheck::{StatementCheck, StatementFinding};
 pub use vendors::{Vendor, VendorConnection, VendorDraft, VendorEntry, VendorPage, VendorSuggestion, Vendors};

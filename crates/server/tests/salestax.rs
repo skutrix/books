@@ -135,6 +135,20 @@ impl Books {
         self.post("/companies/1/sales-tax/look-up", json!({ "customer_id": customer, "day": day })).await
     }
 
+    async fn offer(&self, customer: i64) -> Value {
+        self.get(&format!("/companies/1/sales-tax/customers/{customer}?day={}", today())).await.1
+    }
+
+    /// Calls a tool of the assistants and reads its answer.
+    async fn call(&self, token: &str, tool: &str, arguments: Value) -> Value {
+        let call = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": tool, "arguments": arguments } });
+        let request = self.client.post(format!("http://{}/mcp", self.running.addr)).bearer_auth(token).header("Accept", "application/json, text/event-stream").header("MCP-Protocol-Version", "2025-06-18");
+        let answer = request.json(&call).send().await.unwrap().text().await.unwrap();
+        let answer: Value = serde_json::from_str(answer.lines().find_map(|l| l.strip_prefix("data:")).unwrap_or(&answer)).unwrap();
+        let text = answer["result"]["content"][0]["text"].as_str().unwrap();
+        serde_json::from_str(text).unwrap_or_else(|_| json!(text))
+    }
+
     fn take_asked(&self) -> Vec<String> {
         std::mem::take(&mut self.asked.lock().unwrap())
     }
@@ -148,9 +162,9 @@ fn today() -> NaiveDate {
 async fn no_one_is_asked_until_the_owner_chooses_a_source() {
     let b = Books::new().await;
     let customer = b.customer("Globex LLC", "7 Example St\nSpringfield, CA 90001").await;
-    assert_eq!(b.get(&format!("/companies/1/sales-tax/customers/{customer}")).await.1, json!({ "source": null, "state": null, "problem": null }));
+    assert_eq!(b.offer(customer).await["state"], Value::Null);
     let (status, refused) = b.look_up(customer, today()).await;
-    assert!(status == StatusCode::BAD_REQUEST && refused["error"].as_str().unwrap().contains("no source is chosen"), "{refused}");
+    assert!(status == StatusCode::BAD_REQUEST && refused["error"].as_str().unwrap().contains("no state is chosen"), "{refused}");
     assert!(b.take_asked().is_empty());
 
     let agent = b.post("/tokens", json!({ "role": "maker", "label": "m" })).await.1["token"].as_str().unwrap().to_string();
@@ -160,7 +174,8 @@ async fn no_one_is_asked_until_the_owner_chooses_a_source() {
     assert_eq!(b.choose("CA", Some("nobody")).await, StatusCode::BAD_REQUEST);
     assert_eq!(b.choose("CA", Some("california")).await, StatusCode::OK);
     // Saying that it can be looked up asks no one either.
-    assert_eq!(b.get(&format!("/companies/1/sales-tax/customers/{customer}")).await.1["state"], "California");
+    let offer = b.offer(customer).await;
+    assert_eq!((&offer["state"]["name"], &offer["taxed"]["goods"], &offer["taxed"]["services"]), (&json!("California"), &json!(true), &Value::Null), "{offer}");
     assert!(b.take_asked().is_empty());
 
     assert_eq!(b.look_up(customer, today()).await.0, StatusCode::OK);
@@ -172,33 +187,55 @@ async fn no_one_is_asked_until_the_owner_chooses_a_source() {
 }
 
 #[tokio::test]
-async fn a_rate_that_was_looked_up_becomes_a_tax_rate_once() {
+async fn an_address_is_sent_once_and_again_only_when_it_changes() {
     let b = Books::new().await;
     b.choose("CA", Some("california")).await;
     let customer = b.customer("Globex LLC", "7 Example St\nSpringfield, CA 90001").await;
     let (_, found) = b.look_up(customer, today()).await;
-    assert_eq!((&found["name"], &found["rate_ppm"], &found["tax_rate_id"]), (&json!("Springfield, CA sales tax"), &json!(87_500), &Value::Null), "{found}");
+    assert_eq!((&found["place"], &found["rate_ppm"]), (&json!("Springfield, CA"), &json!(87_500)), "{found}");
     assert!(found["notes"][0].as_str().unwrap().contains("city and county part"), "{found}");
+    assert_eq!(b.look_up(customer, today()).await.1, found);
+    assert_eq!(b.take_asked().len(), 1);
+    let key = b.offer(customer).await["key"].clone();
 
-    let used = json!({ "name": found["name"], "rate_ppm": 87_500 });
-    let (status, rate) = b.post("/companies/1/sales-tax/use", used.clone()).await;
-    assert_eq!(status, StatusCode::OK, "{rate}");
-    assert_eq!(b.post("/companies/1/sales-tax/use", used.clone()).await.1["id"], rate["id"]);
-    assert_eq!(b.look_up(customer, today()).await.1["tax_rate_id"], rate["id"]);
-    // A new percentage is a new rate, because invoices use the old one.
-    let (_, later) = b.post("/companies/1/sales-tax/use", json!({ "name": found["name"], "rate_ppm": 90_000 })).await;
-    assert_eq!(later["name"], "Springfield, CA sales tax 2");
-    assert_eq!(b.get("/companies/1/tax-rates").await.1.as_array().unwrap().len(), 2);
+    let changed = json!({ "name": "Globex LLC", "address": "9 Example St\nSpringfield, CA 90001" });
+    assert_eq!(b.post(&format!("/companies/1/customers/{customer}"), changed).await.0, StatusCode::OK);
+    assert_ne!(b.offer(customer).await["key"], key);
+    b.look_up(customer, today()).await;
+    assert_eq!(b.take_asked(), ["address=9+Example+St&city=Springfield&zip=90001"]);
+}
 
-    // An assistant can look it up and is told which of the company's rates it is. Adding one is the owner's.
+#[tokio::test]
+async fn an_assistants_draft_gets_its_tax_and_only_the_owner_says_what_is_taxed() {
+    let b = Books::new().await;
+    b.choose("CA", Some("california")).await;
+    let customer = b.customer("Globex LLC", "7 Example St\nSpringfield, CA 90001").await;
     let agent = b.post("/tokens", json!({ "role": "interactive", "label": "a" })).await.1["token"].as_str().unwrap().to_string();
-    let call = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "look_up_sales_tax", "arguments": { "customer_id": customer } } });
-    let request = b.client.post(format!("http://{}/mcp", b.running.addr)).bearer_auth(&agent).header("Accept", "application/json, text/event-stream").header("MCP-Protocol-Version", "2025-06-18");
-    let answer = request.json(&call).send().await.unwrap().text().await.unwrap();
-    let answer: Value = serde_json::from_str(answer.lines().find_map(|l| l.strip_prefix("data:")).unwrap_or(&answer)).unwrap();
-    let told: Value = serde_json::from_str(answer["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
-    assert_eq!((&told["rate_ppm"], &told["tax_rate_id"]), (&json!(87_500), &rate["id"]), "{told}");
-    assert_eq!(b.send(&agent, "POST", "/companies/1/sales-tax/use", Some(used)).await.0, StatusCode::FORBIDDEN);
+    let goods = b.call(&agent, "save_product", json!({ "name": "Widget", "unit_price_cents": 10_000, "tax_category": "goods" })).await["id"].clone();
+    let help = b.call(&agent, "save_product", json!({ "name": "Setup", "unit_price_cents": 10_000, "tax_category": "services" })).await["id"].clone();
+
+    // Nothing that is sold is known to be taxed, so the address stays here.
+    let lines = |ids: &[&Value]| json!({ "customer_id": customer, "invoice_lines": ids.iter().map(|id| json!({ "product_id": id, "quantity": 1000 })).collect::<Vec<_>>() });
+    let draft = b.call(&agent, "draft_invoice", lines(&[&help])).await;
+    assert!(draft["lines"][0]["tax_open"].as_str().unwrap().contains("taxed in California"), "{draft}");
+    assert!(b.take_asked().is_empty());
+    let answer = json!({ "category": "services", "taxed": false });
+    assert_eq!(b.send(&agent, "POST", "/companies/1/sales-tax/states/CA/taxed", Some(answer.clone())).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(b.post("/companies/1/sales-tax/states/CA/taxed", answer).await.0, StatusCode::OK);
+    assert_eq!(b.post("/companies/1/sales-tax/states/CA/taxed", json!({ "category": "gold", "taxed": true })).await.0, StatusCode::BAD_REQUEST);
+
+    let draft = b.call(&agent, "draft_invoice", lines(&[&goods, &help])).await;
+    assert_eq!((&draft["tax_cents"], &draft["lines"][1]["tax_open"], &draft["sales_tax_problem"]), (&json!(875), &Value::Null, &Value::Null), "{draft}");
+    assert_eq!(b.take_asked().len(), 1);
+    assert_eq!(b.get("/companies/1/tax-rates").await.1, json!([]));
+    let told = b.call(&agent, "look_up_sales_tax", json!({ "customer_id": customer })).await;
+    assert_eq!((&told["rate_ppm"], &told["taxed"]["services"], &told["taxed"]["software"]), (&json!(87_500), &json!(false), &Value::Null), "{told}");
+
+    // A rate that cannot be found leaves the line open and says why.
+    let nowhere = b.customer("Initech LLC", "7 Example St\nSpringfield, UT 84999").await;
+    b.choose("UT", Some("state-files")).await;
+    let draft = b.call(&agent, "draft_invoice", json!({ "customer_id": nowhere, "invoice_lines": [{ "product_id": goods, "quantity": 1000 }] })).await;
+    assert!(draft["lines"][0]["tax_open"].is_string() && draft["sales_tax_problem"].is_string(), "{draft}");
 }
 
 #[tokio::test]
@@ -240,7 +277,7 @@ async fn a_customer_who_pays_no_tax_or_has_no_plain_address_is_not_looked_up() {
     let b = Books::new().await;
     b.choose("CA", Some("california")).await;
     let vague = b.customer("Globex LLC", "Springfield").await;
-    assert!(b.get(&format!("/companies/1/sales-tax/customers/{vague}")).await.1["problem"].as_str().unwrap().starts_with("the address should end with"));
+    assert!(b.offer(vague).await["problem"].as_str().unwrap().starts_with("the address should end with"));
     assert_eq!(b.look_up(vague, today()).await.0, StatusCode::BAD_REQUEST);
     let (_, exempt) = b.post("/companies/1/customers", json!({ "name": "Initech LLC", "address": "7 Example St\nSpringfield, CA 90001", "tax_exempt": true })).await;
     assert!(b.look_up(exempt["id"].as_i64().unwrap(), today()).await.1["error"].as_str().unwrap().contains("pays no sales tax"));

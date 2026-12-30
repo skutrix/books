@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 use std::io::Read;
 
 use chrono::{Datelike, NaiveDate};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::invoices::WHOLE;
@@ -116,7 +116,7 @@ pub fn rated_at<'a>(customer: &'a UsAddress, seller: Option<&'a UsAddress>) -> (
 }
 
 /// How closely the state's records fit the address.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Matched {
     Address,
@@ -126,13 +126,13 @@ pub enum Matched {
 }
 
 /// What one authority adds to a rate.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RatePart {
     pub name: String,
     pub rate_ppm: i64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FoundRate {
     /// Parts per million: 88750 is 8.875%. Zero where there is no sales tax.
     pub rate_ppm: i64,
@@ -141,6 +141,160 @@ pub struct FoundRate {
     pub parts: Vec<RatePart>,
     /// What the owner should check, in words for them.
     pub notes: Vec<String>,
+}
+
+/// What something is for sales tax. States tax some kinds and not others.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaxCategory {
+    Goods,
+    Food,
+    Clothing,
+    Software,
+    Digital,
+    Services,
+    Shipping,
+    /// Nowhere taxed, as the owner says.
+    Untaxed,
+}
+
+impl TaxCategory {
+    pub const ALL: [TaxCategory; 8] = [Self::Goods, Self::Food, Self::Clothing, Self::Software, Self::Digital, Self::Services, Self::Shipping, Self::Untaxed];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Goods => "goods",
+            Self::Food => "food",
+            Self::Clothing => "clothing",
+            Self::Software => "software",
+            Self::Digital => "digital",
+            Self::Services => "services",
+            Self::Shipping => "shipping",
+            Self::Untaxed => "untaxed",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Goods => "Physical goods",
+            Self::Food => "Food and groceries",
+            Self::Clothing => "Clothing",
+            Self::Software => "Software, downloaded or used online",
+            Self::Digital => "E-books, music, video and other downloads",
+            Self::Services => "Services and custom work",
+            Self::Shipping => "Shipping and handling",
+            Self::Untaxed => "Never taxed",
+        }
+    }
+
+    pub fn parse(text: &str) -> CoreResult<Self> {
+        match Self::ALL.into_iter().find(|c| c.as_str() == text) {
+            Some(category) => Ok(category),
+            None => invalid(format!("{text:?} is not a tax category; use one of {}", Self::ALL.map(Self::as_str).join(", "))),
+        }
+    }
+
+    /// Whether it is taxed in a state: what the owner answered, or else what holds everywhere. `None` when that
+    /// differs by state and the owner has not said. Every state with a sales tax taxes goods in general.
+    pub fn taxed(self, answered: Option<bool>) -> Option<bool> {
+        match self {
+            Self::Untaxed => Some(false),
+            Self::Goods => Some(answered.unwrap_or(true)),
+            _ => answered,
+        }
+    }
+}
+
+/// What a state has published about a category, where it helps the owner to answer. It never answers for them.
+pub fn taxed_note(state: &str, category: TaxCategory) -> Option<&'static str> {
+    match (state, category) {
+        ("CA", TaxCategory::Software) => Some("California taxes ready-made software from January 1, 2027, downloaded or used online, and not before. Custom software is not taxed."),
+        ("CA", TaxCategory::Digital) => Some("California's 2027 tax on digital products leaves out e-books, music, video and most games."),
+        _ => None,
+    }
+}
+
+/// Where a sale is taxed, before asking what is sold.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Sale {
+    /// The company looks up no state's rates, so the products say which tax they have.
+    NotLookedUp,
+    /// The customer pays no sales tax.
+    Exempt,
+    /// In a state the owner has not added.
+    Elsewhere(&'static str),
+    /// The customer's address does not say.
+    Unclear(String),
+    At { address: UsAddress, seller_within: Option<bool>, note: Option<String> },
+}
+
+/// `states` are the ones the owner collects sales tax in.
+pub fn sale(exempt: bool, customer: &str, seller: &str, states: &[String]) -> Sale {
+    if exempt {
+        return Sale::Exempt;
+    }
+    if states.is_empty() {
+        return Sale::NotLookedUp;
+    }
+    let theirs = match us_address(customer) {
+        Ok(address) => address,
+        Err(CoreError::Invalid(why)) => return Sale::Unclear(why),
+        Err(e) => return Sale::Unclear(e.to_string()),
+    };
+    if !states.iter().any(|s| s == theirs.state) {
+        return Sale::Elsewhere(state_name(theirs.state).unwrap_or(theirs.state));
+    }
+    let own = us_address(seller).ok();
+    let (address, note) = rated_at(&theirs, own.as_ref());
+    Sale::At { address: address.clone(), seller_within: own.as_ref().map(|o| o.state == address.state), note }
+}
+
+/// What a rate that was looked up is remembered by. Rates change at the start of a month at the earliest.
+pub fn rate_key(address: &UsAddress, seller_within: Option<bool>, day: NaiveDate) -> String {
+    let within = match seller_within {
+        Some(true) => "from the state",
+        Some(false) => "from outside",
+        None => "from somewhere",
+    };
+    let zip = [Some(address.zip.as_str()), address.plus4.as_deref()].into_iter().flatten().collect::<Vec<_>>().join("-");
+    format!("{}, {}, {} {zip}, {within}, {}", address.street, address.city, address.state, day.format("%Y-%m")).to_uppercase()
+}
+
+/// The tax of a line the owner left to the app.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LineTax {
+    None,
+    /// The product's own rate, for a company that looks up nothing.
+    OfProduct,
+    Rate { rate_ppm: i64, place: String },
+    /// It takes an answer first. The line says why.
+    Open(String),
+}
+
+/// What an open line says when only the rate is missing, so that looking it up is all it takes.
+pub const RATE_MISSING: &str = "the rate at the customer's address has not been found yet";
+
+/// Settles a line's tax: the category and the state say whether it is taxed, and the address says how much.
+/// Whatever is missing is asked for, and never counted as no tax.
+pub fn line_tax(sale: &Sale, category: Option<TaxCategory>, answered: Option<bool>, product_has_rate: bool, found: Option<&FoundRate>) -> LineTax {
+    if *sale == Sale::Exempt || category == Some(TaxCategory::Untaxed) {
+        return LineTax::None;
+    }
+    let (address, category) = match (sale, category) {
+        (Sale::NotLookedUp, _) => return LineTax::OfProduct,
+        (Sale::Elsewhere(state), _) if product_has_rate => return LineTax::Open(format!("{state} is not one of the states you look up rates for, and the product has a tax of its own; choose the tax")),
+        (Sale::Elsewhere(_), _) | (Sale::Exempt, _) => return LineTax::None,
+        (Sale::Unclear(why), _) => return LineTax::Open(format!("the customer's state is not known: {why}")),
+        (Sale::At { .. }, None) => return LineTax::Open("say what kind of thing is sold".into()),
+        (Sale::At { address, .. }, Some(category)) => (address, category),
+    };
+    match (category.taxed(answered), found) {
+        (Some(false), _) => LineTax::None,
+        (None, _) => LineTax::Open(format!("say whether this is taxed in {}: {}", state_name(address.state).unwrap_or(address.state), category.label())),
+        (Some(true), None) => LineTax::Open(RATE_MISSING.into()),
+        (Some(true), Some(found)) if found.rate_ppm == 0 => LineTax::None,
+        (Some(true), Some(found)) => LineTax::Rate { rate_ppm: found.rate_ppm, place: format!("{}, {}", address.city.chars().take(40).collect::<String>(), address.state) },
+    }
 }
 
 pub fn percent(rate_ppm: i64) -> String {
@@ -629,5 +783,41 @@ mod tests {
         assert!(ensure_current(day("2026-12-01"), day("2026-12-29")).is_ok());
         assert!(ensure_current(day("2027-01-02"), day("2026-12-29")).is_err());
         assert!(ensure_current(day("2025-12-29"), day("2026-12-29")).is_err());
+    }
+
+    #[test]
+    fn a_line_is_taxed_only_when_its_category_its_state_and_its_rate_are_known() {
+        use TaxCategory::*;
+        let states = ["CA".to_string()];
+        let there = sale(false, "7 Example St\nSpringfield, CA 90001", "", &states);
+        let found = FoundRate { rate_ppm: 87_500, matched: Matched::Address, parts: Vec::new(), notes: Vec::new() };
+        let charged = LineTax::Rate { rate_ppm: 87_500, place: "Springfield, CA".into() };
+        let open = |tax: LineTax| matches!(tax, LineTax::Open(_));
+        assert_eq!(line_tax(&there, Some(Goods), None, false, Some(&found)), charged);
+        assert_eq!(line_tax(&there, Some(Goods), Some(false), false, Some(&found)), LineTax::None);
+        assert_eq!(line_tax(&there, Some(Services), Some(true), false, Some(&found)), charged);
+        assert_eq!(line_tax(&there, Some(Services), Some(false), false, None), LineTax::None);
+        assert_eq!(line_tax(&there, Some(Untaxed), None, false, None), LineTax::None);
+        for missing in [line_tax(&there, None, None, false, Some(&found)), line_tax(&there, Some(Services), None, false, Some(&found)), line_tax(&there, Some(Goods), None, false, None)] {
+            assert!(open(missing.clone()), "{missing:?}");
+        }
+        // A state that is not collected in, an address that cannot be read, and a customer who pays none.
+        let elsewhere = sale(false, "7 Example St\nSpringfield, NV 89001", "", &states);
+        assert_eq!(line_tax(&elsewhere, Some(Goods), None, false, None), LineTax::None);
+        assert!(open(line_tax(&elsewhere, Some(Goods), None, true, None)));
+        assert!(open(line_tax(&sale(false, "Springfield", "", &states), Some(Goods), None, false, None)));
+        assert_eq!(line_tax(&sale(true, "Springfield", "", &states), Some(Goods), None, false, None), LineTax::None);
+        assert_eq!(line_tax(&sale(false, "Springfield", "", &[]), None, None, true, None), LineTax::OfProduct);
+    }
+
+    #[test]
+    fn a_rate_is_remembered_for_its_own_address_and_month() {
+        let day = |text: &str| text.parse::<NaiveDate>().unwrap();
+        let at = us_address("7 Example St\nSpringfield, CA 90001").unwrap();
+        let key = rate_key(&at, Some(true), day("2026-03-02"));
+        assert_eq!(key, rate_key(&us_address("7 example st, springfield, CA 90001").unwrap(), Some(true), day("2026-03-30")));
+        assert_ne!(key, rate_key(&at, Some(true), day("2026-04-01")));
+        assert_ne!(key, rate_key(&at, Some(false), day("2026-03-02")));
+        assert_ne!(key, rate_key(&us_address("8 Example St\nSpringfield, CA 90001").unwrap(), Some(true), day("2026-03-02")));
     }
 }

@@ -28,8 +28,9 @@ impl TaxProvider for California {
             id: "california",
             name: "California's rate service",
             states: &["CA"],
-            about: "The state's own service finds the rate by address. For each look-up it is sent the street, city and ZIP code, and nothing else.",
+            about: "The state's own service finds the rate by address. When an invoice needs the rate, it is sent the customer's street, city and ZIP code, and nothing else. The answer is kept for the month, so the same address is not sent for every invoice.",
             website: "https://services.maps.cdtfa.ca.gov/",
+            taxed: "https://cdtfa.ca.gov/taxes-and-fees/noticeofemergency-digitalproducts.pdf",
         }
     }
 

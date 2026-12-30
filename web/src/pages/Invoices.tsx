@@ -7,7 +7,7 @@ import { count, percent, plainAmount, toCents, toPpm } from '../format'
 import { CreditPanel, CustomerForm, InvoiceTable, PaymentPanel, Payments, RefundPanel, useAccounts, useCustomers, useInvoices, useProducts, useTaxRates } from '../invoicing'
 import { useRefresh } from '../refresh'
 import { go, goBack, useKept } from '../router'
-import { TaxSources } from '../salestax'
+import { CategorySelect, TaxSources, useSalesTax } from '../salestax'
 import { Badge, Button, Empty, ErrorNote, Facts, Field, FilterBar, IconButton, Input, Loading, Menu, Notice, PageTitle, Row, Section, Segmented, Select, SidePanel, Switch, Table, Tabs, Td, Textarea, Th, Two } from '../ui'
 
 const VIEWS = [
@@ -281,7 +281,8 @@ export function CustomerPage({ company, id }: { company: Company; id: number }) 
 function ProductForm({ company, product: p, taxes, close }: { company: Company; product?: Product; taxes: TaxRate[]; close: () => void }) {
   const refresh = useRefresh()
   const accounts = useAccounts(company)
-  const [form, setForm] = useState({ name: p?.name ?? '', description: p?.description ?? '', price: p ? plainAmount(p.unit_price_cents) : '', account_id: p?.account_id ?? null, tax_rate_id: p?.tax_rate_id ?? null, is_active: p?.is_active ?? true })
+  const salesTax = useSalesTax(company)
+  const [form, setForm] = useState({ name: p?.name ?? '', description: p?.description ?? '', price: p ? plainAmount(p.unit_price_cents) : '', account_id: p?.account_id ?? null, tax_rate_id: p?.tax_rate_id ?? null, tax_category: p?.tax_category ?? null, is_active: p?.is_active ?? true })
   const unit_price_cents = toCents(form.price)
   const save = useMutation({
     mutationFn: () => {
@@ -306,14 +307,19 @@ function ProductForm({ company, product: p, taxes, close }: { company: Company; 
         <Field label="Text on the invoice" hint="Empty means the name.">
           <Textarea className="!h-16" value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} placeholder="Consulting, one day" />
         </Field>
-        <div className="grid grid-cols-2 gap-3">
-          <Field label="Price of one, before tax">
-            <Input className="num" inputMode="decimal" value={form.price} onChange={(e) => setForm({ ...form, price: e.target.value })} />
+        <Field label="Price of one, before tax">
+          <Input className="num" inputMode="decimal" value={form.price} onChange={(e) => setForm({ ...form, price: e.target.value })} />
+        </Field>
+        {salesTax.data && (
+          <Field label="Tax category" hint="What it is for sales tax. The customer’s state decides whether that is taxed, and their address decides the rate.">
+            <CategorySelect setup={salesTax.data} value={form.tax_category} onPick={(tax_category) => setForm({ ...form, tax_category })} />
           </Field>
-          <Field label="Sales tax">
+        )}
+        {(salesTax.data?.chosen.length === 0 || form.tax_rate_id !== null) && taxes.length > 0 && (
+          <Field label="Sales tax" hint={salesTax.data && salesTax.data.chosen.length > 0 ? 'Not used while rates are looked up by address. Choose “None” to clear it.' : 'Added on every invoice, wherever the customer is.'}>
             <TaxSelect taxes={taxes} value={form.tax_rate_id} onPick={(tax_rate_id) => setForm({ ...form, tax_rate_id })} />
           </Field>
-        </div>
+        )}
         <Field label="Income account">
           <AccountPicker accounts={(accounts.data ?? []).filter((a) => a.type === 'income' && (a.is_active || a.id === form.account_id))} value={form.account_id} none="The usual one for invoices" onPick={(account_id) => setForm({ ...form, account_id })} />
         </Field>
@@ -323,7 +329,7 @@ function ProductForm({ company, product: p, taxes, close }: { company: Company; 
             <Switch label="Offered for new invoices" checked={form.is_active} onChange={(is_active) => setForm({ ...form, is_active })} />
           </div>
         )}
-        <ErrorNote error={save.error ?? accounts.error} />
+        <ErrorNote error={save.error ?? accounts.error ?? salesTax.error} />
         <Button variant="primary" type="submit" busy={save.isPending} disabled={!form.name.trim() || unit_price_cents === null}>
           {p ? 'Save' : 'Add'}
         </Button>
@@ -332,15 +338,17 @@ function ProductForm({ company, product: p, taxes, close }: { company: Company; 
   )
 }
 
-export function TaxSelect({ taxes, value, onPick, label }: { taxes: TaxRate[]; value: number | null; onPick: (id: number | null) => void; label?: string }) {
+/** `auto` is the choice of leaving the tax to the app, and what that comes to. */
+export function TaxSelect({ taxes, value, onPick, auto }: { taxes: TaxRate[]; value: number | null; onPick: (id: number | null) => void; auto?: { on: boolean; text: string; onPick: () => void } }) {
   return (
-    <Select aria-label={label} value={value ?? ''} onChange={(e) => onPick(e.target.value ? Number(e.target.value) : null)}>
+    <Select value={auto?.on ? 'auto' : (value ?? '')} onChange={(e) => (e.target.value === 'auto' ? auto?.onPick() : onPick(e.target.value ? Number(e.target.value) : null))}>
+      {auto && <option value="auto">{auto.text}</option>}
       <option value="">None</option>
       {taxes
         .filter((t) => t.is_active || t.id === value)
         .map((t) => (
           <option key={t.id} value={t.id}>
-            {t.name} {percent(t.rate_ppm)}
+            {percent(t.rate_ppm)} {t.name}
           </option>
         ))}
     </Select>
@@ -368,7 +376,7 @@ function TaxForm({ company, tax: t, close }: { company: Company; tax?: TaxRate; 
         <Field label="Name" hint="As it should stand on the invoice.">
           <Input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="State sales tax" autoFocus={!t} />
         </Field>
-        <Field label="Rate" hint={t ? 'A rate does not change, because invoices use it. When the tax changes, add a new one and stop offering this one.' : 'Ask your state or accountant which rate applies to what you sell. In many states an invoice can also look it up.'}>
+        <Field label="Rate" hint={t ? 'A rate does not change, because invoices use it. When the tax changes, add a new one and stop offering this one.' : 'Ask your state or accountant which rate applies to what you sell. For many states an invoice can find it by itself: add the state above.'}>
           <Input className="num" inputMode="decimal" value={form.rate} disabled={t !== undefined} onChange={(e) => setForm({ ...form, rate: e.target.value })} placeholder="8.875%" />
         </Field>
         {t && (
@@ -390,6 +398,7 @@ function ProductsAndTaxes({ company }: { company: Company }) {
   const products = useProducts(company)
   const taxes = useTaxRates(company)
   const accounts = useAccounts(company)
+  const salesTax = useSalesTax(company)
   const [open, setOpen] = useState<{ product?: Product } | { tax?: TaxRate; isTax: true } | null>(null)
   const error = products.error ?? taxes.error ?? accounts.error
   if (error) return <ErrorNote error={error} />
@@ -429,15 +438,16 @@ function ProductsAndTaxes({ company }: { company: Company }) {
                   <Two main={p.name} sub={p.is_active ? p.description : 'Not offered for new invoices'} muted={!p.is_active} />
                 </Td>
                 <Td className="truncate text-muted @max-3xl:hidden">{account(p.account_id)?.name ?? 'The usual one'}</Td>
-                <Td className="truncate text-muted @max-xl:hidden">{tax(p.tax_rate_id)?.name ?? 'None'}</Td>
+                <Td className="truncate text-muted @max-xl:hidden">{salesTax.data?.categories.find((c) => c.id === p.tax_category)?.label ?? tax(p.tax_rate_id)?.name ?? 'Not chosen'}</Td>
                 <Td right>{money(p.unit_price_cents)}</Td>
               </Row>
             ))}
           </Table>
         )}
       </Section>
+      <TaxSources company={company} />
       <Section
-        title="Sales taxes"
+        title="Other sales taxes"
         action={
           <Button icon={Plus} onClick={() => setOpen({ isTax: true })}>
             Add tax
@@ -445,7 +455,7 @@ function ProductsAndTaxes({ company }: { company: Company }) {
         }
       >
         {taxes.data.length === 0 ? (
-          <Empty icon={Percent}>No sales tax yet. Add one if you have to collect it.</Empty>
+          <Empty icon={Percent}>None. Add a rate here for a state that is not looked up.</Empty>
         ) : (
           <Table
             head={
@@ -468,7 +478,6 @@ function ProductsAndTaxes({ company }: { company: Company }) {
           </Table>
         )}
       </Section>
-      <TaxSources company={company} />
     </div>
   )
 }

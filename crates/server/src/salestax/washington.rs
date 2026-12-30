@@ -28,8 +28,9 @@ impl TaxProvider for Washington {
             id: "washington",
             name: "Washington's address look-up",
             states: &["WA"],
-            about: "The state's own service finds the rate by address. For each look-up it is sent the street, city and ZIP code, and nothing else.",
+            about: "The state's own service finds the rate by address. When an invoice needs the rate, it is sent the customer's street, city and ZIP code, and nothing else. The answer is kept for the month, so the same address is not sent for every invoice.",
             website: "https://dor.wa.gov/wa-sales-tax-rate-lookup-url-interface",
+            taxed: "https://www.streamlinedsalestax.org/Shared-Pages/State-taxability-matrix",
         }
     }
 

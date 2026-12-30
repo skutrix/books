@@ -235,6 +235,9 @@ export function InvoicePage({ company, id }: { company: Company; id: number }) {
         {draft && setup.data && !setup.data.saved && (
           <Notice action={<Button onClick={() => go('/invoices/settings')}>Set up</Button>}>Your address, logo and how to pay are not on your invoices yet.</Notice>
         )}
+        {draft && i.lines.some((l) => l.tax_open) && (
+          <Notice action={<Button onClick={() => go(`/invoices/${id}/edit`)}>Settle it</Button>}>The sales tax of this draft is not settled yet, so it cannot be issued.</Notice>
+        )}
         {i.deposits.map((d) => (
           <Notice
             key={d.bank_transaction_id}

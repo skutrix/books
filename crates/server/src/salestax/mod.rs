@@ -2,12 +2,13 @@
 //!
 //! A `TaxProvider` knows one source: which states it covers, what it is sent, and how to get the rate at an address
 //! from it. Everything else is shared and lives in `SalesTaxes`: which source the owner chose for a state, whose
-//! address counts, and how a rate that was found becomes one of the company's tax rates.
+//! address counts, and how long an answer is remembered.
 //!
 //! To add a source: implement `TaxProvider` in its own file here and list it in `standard`.
 //! Nothing in the API, the MCP tools, the database or the UI is particular to one source.
 //!
-//! A lookup only suggests. The owner chooses the rate, can change it on every line, and can always type one.
+//! A rate settles the lines of a draft that were left to the app. The owner can choose another on every line, and can
+//! always type one.
 
 pub mod california;
 pub mod statefiles;
@@ -17,16 +18,16 @@ use std::path::Path;
 use std::sync::Arc;
 
 use skutrix_books_core::policy::{ensure, Action};
-use skutrix_books_core::salestax::{rated_at, state_name, us_address, FoundRate, UsAddress, STATES};
-use skutrix_books_core::{Actor, CoreError};
-use skutrix_books_store::{Customer, Store, StoreError, StoreResult};
+use skutrix_books_core::salestax::{rate_key, state_name, taxed_note, FoundRate, Sale, TaxCategory, UsAddress, STATES};
+use skutrix_books_core::Actor;
+use skutrix_books_store::{SalesTaxRule, Store, StoreResult};
 use async_trait::async_trait;
-use axum::extract::{Path as Of, State};
+use axum::extract::{Path as Of, Query, State};
 use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
-use chrono::NaiveDate;
+use chrono::{Datelike, NaiveDate};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 
 use crate::api::{ok, ApiResult, App};
 use crate::connectors::{http_client, problem};
@@ -44,6 +45,8 @@ pub struct TaxProviderDescription {
     pub about: &'static str,
     /// Where the source explains itself.
     pub website: &'static str,
+    /// Where the states it covers say what is taxed.
+    pub taxed: &'static str,
 }
 
 /// The sale a rate is wanted for.
@@ -72,15 +75,26 @@ pub fn standard(dir: &Path) -> Vec<Arc<dyn TaxProvider>> {
     ]
 }
 
-/// What a lookup found, and what it is called on an invoice.
+/// The rate at a customer's address, and what is taxed there.
 #[derive(Debug, Clone, Serialize)]
 pub struct TaxAnswer {
-    pub name: String,
+    /// "Springfield, CA"
+    pub place: String,
     pub source: &'static str,
     #[serde(flatten)]
     pub found: FoundRate,
-    /// The company's tax rate with that name and percentage, if it has one.
-    pub tax_rate_id: Option<i64>,
+    /// For each category whether it is taxed in that state. Null where the owner has not said.
+    pub taxed: Map<String, Value>,
+}
+
+/// Whether each category is taxed in the state, as far as that is settled.
+fn taxed_in(rules: &[SalesTaxRule], state: &str) -> Map<String, Value> {
+    let answered = |c: TaxCategory| rules.iter().find(|r| r.state == state && r.category == c.as_str()).map(|r| r.taxed);
+    TaxCategory::ALL.into_iter().map(|c| (c.as_str().to_string(), json!(c.taxed(answered(c))))).collect()
+}
+
+fn notes_on(state: &str) -> Map<String, Value> {
+    TaxCategory::ALL.into_iter().filter_map(|c| Some((c.as_str().to_string(), json!(taxed_note(state, c)?)))).collect()
 }
 
 #[derive(Clone)]
@@ -100,35 +114,32 @@ impl SalesTaxes {
         found.map(|p| p.as_ref()).ok_or_else(|| problem(format!("this version cannot look up the rates of {} with {id:?}; choose another source", state_name(state).unwrap_or(state))))
     }
 
-    /// The address whose rate applies, whether the company sells from that state, and the source for it. `None` for
-    /// the source when the owner chose none.
-    async fn sale(&self, store: &Store, company: i64, customer: &Customer) -> StoreResult<(TaxQuestion, Option<&dyn TaxProvider>, Option<String>)> {
-        let theirs = us_address(&customer.address)?;
-        let own = us_address(&store.invoice_setup(company).await?.settings.address).ok();
-        let (address, note) = rated_at(&theirs, own.as_ref());
-        let source = store.sales_tax_sources(company).await?.into_iter().find(|s| s.state == address.state);
-        let provider = source.map(|s| self.provider(&s.provider, address.state)).transpose()?;
-        let today = today();
-        Ok((TaxQuestion { address: address.clone(), day: today, today, seller_within: own.as_ref().map(|o| o.state == address.state) }, provider, note))
-    }
-
     pub async fn look_up(&self, store: &Store, actor: &Actor, company: i64, customer: i64, day: NaiveDate, today: NaiveDate) -> StoreResult<TaxAnswer> {
         ensure(actor, Action::Propose)?;
-        let customer = store.customer(company, customer).await?;
-        if customer.tax_exempt {
-            return Err(problem(format!("{} pays no sales tax", customer.name)));
-        }
-        let (question, provider, note) = self.sale(store, company, &customer).await?;
-        let question = TaxQuestion { day, today, ..question };
-        let place = &question.address;
-        let Some(provider) = provider else {
-            return Err(problem(format!("no source is chosen for the sales tax of {}; the owner chooses one under Products and taxes", state_name(place.state).unwrap_or(place.state))));
+        let (sale, chosen) = store.sale_to(company, customer).await?;
+        let (address, seller_within, note) = match sale {
+            Sale::At { address, seller_within, note } => (address, seller_within, note),
+            Sale::Exempt => return Err(problem("this customer pays no sales tax")),
+            Sale::NotLookedUp => return Err(problem("no state is chosen to look up sales tax for; the owner adds one under Products and taxes")),
+            Sale::Elsewhere(state) => return Err(problem(format!("{state} is not one of the states the owner collects sales tax in; they are under Products and taxes"))),
+            Sale::Unclear(why) => return Err(problem(why)),
         };
-        let mut found = provider.rate(&self.http, &question).await?;
+        let provider = self.provider(&chosen.unwrap_or_default(), address.state)?.describe();
+        let key = rate_key(&address, seller_within, day);
+        // An answer from before the month it is for may have missed a change.
+        let kept = store.remembered_rate(company, provider.id, &key).await?.filter(|(_, on)| (on.year(), on.month()) >= (day.year(), day.month()));
+        let place = format!("{}, {}", address.city, address.state);
+        let state = address.state;
+        let mut found = match kept {
+            Some((found, _)) => found,
+            None => {
+                let found = self.provider(provider.id, state)?.rate(&self.http, &TaxQuestion { address, day, today, seller_within }).await?;
+                store.remember_rate(actor, company, provider.id, &key, &found, today).await?;
+                found
+            }
+        };
         found.notes.splice(0..0, note);
-        let name = format!("{}, {} sales tax", place.city.chars().take(40).collect::<String>(), place.state);
-        let tax_rate_id = store.tax_rate_found(company, &name, found.rate_ppm).await?.map(|r| r.id);
-        Ok(TaxAnswer { name, source: provider.describe().name, found, tax_rate_id })
+        Ok(TaxAnswer { place, source: provider.name, found, taxed: taxed_in(&store.sales_tax_rules(company).await?, state) })
     }
 }
 
@@ -136,18 +147,22 @@ pub fn router() -> Router<App> {
     Router::new()
         .route("/companies/{company}/sales-tax", get(sources))
         .route("/companies/{company}/sales-tax/states/{state}", post(set_source))
+        .route("/companies/{company}/sales-tax/states/{state}/taxed", post(set_taxed))
         .route("/companies/{company}/sales-tax/customers/{id}", get(offer))
         .route("/companies/{company}/sales-tax/look-up", post(look_up))
-        .route("/companies/{company}/sales-tax/use", post(use_rate))
 }
 
 type Taxes = Extension<SalesTaxes>;
 
-/// The states a rate can be looked up for, who can do it, and what the owner chose.
+/// The states a rate can be looked up for, who can do it, and what the owner chose and answered.
 async fn sources(State(store): State<App>, Extension(taxes): Taxes, Of(company): Of<i64>) -> ApiResult<Value> {
     let providers: Vec<TaxProviderDescription> = taxes.providers.iter().map(|p| p.describe()).collect();
     let states: Vec<Value> = STATES.iter().filter(|s| providers.iter().any(|p| p.states.contains(&s.0))).map(|s| json!({ "code": s.0, "name": s.1 })).collect();
-    Ok(Json(json!({ "providers": providers, "states": states, "chosen": store.sales_tax_sources(company).await? })))
+    let rules = store.sales_tax_rules(company).await?;
+    let chosen: Vec<Value> =
+        store.sales_tax_sources(company).await?.into_iter().map(|s| json!({ "taxed": taxed_in(&rules, &s.state), "notes": notes_on(&s.state), "state": s.state, "provider": s.provider })).collect();
+    let categories = TaxCategory::ALL.map(|c| json!({ "id": c.as_str(), "label": c.label() }));
+    Ok(Json(json!({ "providers": providers, "states": states, "chosen": chosen, "categories": categories })))
 }
 
 #[derive(Deserialize)]
@@ -163,17 +178,43 @@ async fn set_source(State(store): State<App>, Extension(actor): Extension<Actor>
     Ok(Json(json!({ "ok": true })))
 }
 
-/// Whether the rate for a customer can be looked up, without asking anyone. `source` is null when the owner chose
-/// none for the state; `problem` says what is wrong with the address.
-async fn offer(State(store): State<App>, Extension(taxes): Taxes, Of((company, id)): Of<(i64, i64)>) -> ApiResult<Value> {
-    let customer = store.customer(company, id).await?;
-    if customer.tax_exempt || store.sales_tax_sources(company).await?.is_empty() {
-        return Ok(Json(json!({ "source": null, "state": null, "problem": null })));
-    }
-    Ok(Json(match taxes.sale(&store, company, &customer).await {
-        Ok((question, provider, _)) => json!({ "source": provider.map(|p| p.describe().name), "state": state_name(question.address.state), "problem": null }),
-        Err(StoreError::Core(CoreError::Invalid(why))) => json!({ "source": null, "state": null, "problem": why }),
-        Err(e) => return Err(e.into()),
+#[derive(Deserialize)]
+struct TaxedBody {
+    category: String,
+    /// Null takes the answer back.
+    taxed: Option<bool>,
+}
+
+async fn set_taxed(State(store): State<App>, Extension(actor): Extension<Actor>, Of((company, state)): Of<(i64, String)>, Json(body): Json<TaxedBody>) -> ApiResult<Value> {
+    store.set_sales_tax_rule(&actor, company, &state, TaxCategory::parse(&body.category)?, body.taxed).await?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+#[derive(Deserialize)]
+struct OfferQuery {
+    day: NaiveDate,
+}
+
+/// Whether the rate for a customer can be looked up, and what is taxed there, without asking anyone. `state` is null
+/// when the customer is not in a state the owner added; `problem` says what is wrong with the address. `key` changes
+/// when the rate has to be looked up anew.
+async fn offer(State(store): State<App>, Extension(taxes): Taxes, Of((company, id)): Of<(i64, i64)>, Query(q): Query<OfferQuery>) -> ApiResult<Value> {
+    let (sale, chosen) = store.sale_to(company, id).await?;
+    let nothing = |problem: Option<String>| json!({ "state": null, "source": null, "problem": problem, "key": null, "taxed": {}, "notes": {} });
+    Ok(Json(match sale {
+        Sale::At { address, seller_within, .. } => {
+            let provider = taxes.provider(&chosen.unwrap_or_default(), address.state)?.describe();
+            json!({
+                "state": { "code": address.state, "name": state_name(address.state) },
+                "source": provider.name,
+                "problem": null,
+                "key": format!("{}: {}", provider.id, rate_key(&address, seller_within, q.day)),
+                "taxed": taxed_in(&store.sales_tax_rules(company).await?, address.state),
+                "notes": notes_on(address.state),
+            })
+        }
+        Sale::Unclear(why) => nothing(Some(why)),
+        Sale::NotLookedUp | Sale::Exempt | Sale::Elsewhere(_) => nothing(None),
     }))
 }
 
@@ -186,14 +227,4 @@ struct LookUpBody {
 
 async fn look_up(State(store): State<App>, Extension(actor): Extension<Actor>, Extension(taxes): Taxes, Of(company): Of<i64>, Json(body): Json<LookUpBody>) -> ApiResult<Value> {
     ok(taxes.look_up(&store, &actor, company, body.customer_id, body.day, today()).await?)
-}
-
-#[derive(Deserialize)]
-struct UseBody {
-    name: String,
-    rate_ppm: i64,
-}
-
-async fn use_rate(State(store): State<App>, Extension(actor): Extension<Actor>, Of(company): Of<i64>, Json(body): Json<UseBody>) -> ApiResult<Value> {
-    ok(store.keep_found_rate(&actor, company, &body.name, body.rate_ppm).await?)
 }

@@ -149,6 +149,7 @@ impl TaxProvider for StateFiles {
             states: STATES,
             about: "The state publishes its rates as files for sellers. They are downloaded to your computer and read there, so nothing about your customers is sent. The first look-up in a state takes longer.",
             website: "https://www.streamlinedsalestax.org/quick-links/r-b-files",
+            taxed: "https://www.streamlinedsalestax.org/Shared-Pages/State-taxability-matrix",
         }
     }
 

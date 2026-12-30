@@ -1,5 +1,6 @@
 //! End-to-end tests of the storage layer against a real SQLite file.
 
+use skutrix_books_core::salestax::{rate_key, FoundRate, Matched, Sale, TaxCategory};
 use skutrix_books_core::bankcsv::CsvOptions;
 use skutrix_books_core::ledger::{EntryDraft, LineDraft};
 use skutrix_books_core::question::{Choice, Question};
@@ -2307,7 +2308,7 @@ impl Billing {
     }
 
     fn line(&self, cents: i64, account_id: Option<i64>, taxed: bool) -> InvoiceLineDraft {
-        InvoiceLineDraft { product_id: None, description: "Consulting".into(), quantity: 1000, unit_price_cents: Some(cents), account_id, tax_rate_id: taxed.then_some(self.tax) }
+        InvoiceLineDraft { product_id: None, description: "Consulting".into(), quantity: 1000, unit_price_cents: Some(cents), account_id, tax_rate_id: taxed.then_some(self.tax), tax_auto: None, tax_category: None }
     }
 
     async fn draft(&self, date: &str, lines: Vec<InvoiceLineDraft>) -> i64 {
@@ -2693,9 +2694,9 @@ async fn a_cash_invoice_in_a_locked_period_can_be_issued_and_an_accrual_one_cann
 #[tokio::test]
 async fn a_line_without_a_price_takes_everything_from_its_product() {
     let b = Billing::new(TaxBasis::Cash).await;
-    let product = ProductDraft { name: "Support".into(), description: "Support, per hour".into(), unit_price_cents: 9_000, account_id: Some(b.f.sales), tax_rate_id: Some(b.tax), is_active: None };
+    let product = ProductDraft { name: "Support".into(), description: "Support, per hour".into(), unit_price_cents: 9_000, account_id: Some(b.f.sales), tax_rate_id: Some(b.tax), tax_category: None, is_active: None };
     let product = b.f.store.save_product(&b.f.human, b.f.company, None, &product).await.unwrap().id;
-    let line = InvoiceLineDraft { product_id: Some(product), description: String::new(), quantity: 2_500, unit_price_cents: None, account_id: None, tax_rate_id: None };
+    let line = InvoiceLineDraft { product_id: Some(product), description: String::new(), quantity: 2_500, unit_price_cents: None, account_id: None, tax_rate_id: None, tax_auto: None, tax_category: None };
     let page = b.page(b.draft("2026-03-01", vec![line.clone()]).await).await;
     assert_eq!((page.lines[0].description.as_str(), page.net_cents, page.tax_cents, page.lines[0].account_id), ("Support, per hour", 22_500, 2_250, Some(b.f.sales)));
     // A customer that pays no tax is not charged any.
@@ -2822,7 +2823,7 @@ async fn an_invoice_has_one_open_link_for_what_is_owed() {
 }
 
 #[tokio::test]
-async fn only_the_owner_chooses_a_sales_tax_source_and_keeps_a_rate_that_was_found() {
+async fn only_the_owner_chooses_a_sales_tax_source_and_says_what_is_taxed() {
     let f = fixture().await;
     let (s, c) = (&f.store, f.company);
     assert!(is_forbidden(&s.set_sales_tax_source(&f.maker, c, "CA", Some("example")).await.unwrap_err()));
@@ -2835,12 +2836,69 @@ async fn only_the_owner_chooses_a_sales_tax_source_and_keeps_a_rate_that_was_fou
     s.set_sales_tax_source(&f.human, c, "CA", None).await.unwrap();
     assert!(s.sales_tax_sources(c).await.unwrap().is_empty());
 
-    let name = "Springfield, CA sales tax";
-    let kept = s.keep_found_rate(&f.human, c, name, 87_500).await.unwrap();
-    assert!(is_forbidden(&s.keep_found_rate(&f.maker, c, name, 87_500).await.unwrap_err()), "not even one that is there");
-    // One the owner stopped offering is not suggested, and comes back when they use it again.
-    s.save_tax_rate(&f.human, c, Some(kept.id), &TaxRateDraft { name: name.into(), rate_ppm: 87_500, is_active: Some(false) }).await.unwrap();
-    assert!(s.tax_rate_found(c, name, 87_500).await.unwrap().is_none());
-    let again = s.keep_found_rate(&f.human, c, name, 87_500).await.unwrap();
-    assert!(again.id == kept.id && again.is_active);
+    use TaxCategory::{Services, Untaxed};
+    assert!(is_forbidden(&s.set_sales_tax_rule(&f.maker, c, "CA", Services, Some(false)).await.unwrap_err()));
+    assert!(s.set_sales_tax_rule(&f.human, c, "ZZ", Services, Some(false)).await.is_err());
+    assert!(s.set_sales_tax_rule(&f.human, c, "CA", Untaxed, Some(true)).await.is_err());
+    s.set_sales_tax_rule(&f.human, c, "CA", Services, Some(true)).await.unwrap();
+    s.set_sales_tax_rule(&f.human, c, "CA", Services, Some(false)).await.unwrap();
+    assert_eq!(s.sales_tax_rules(c).await.unwrap(), [crate::SalesTaxRule { state: "CA".into(), category: "services".into(), taxed: false }]);
+    s.set_sales_tax_rule(&f.human, c, "CA", Services, None).await.unwrap();
+    assert!(s.sales_tax_rules(c).await.unwrap().is_empty());
+}
+
+/// A draft line whose tax is left to the app.
+fn left_to_the_app(category: Option<TaxCategory>) -> InvoiceLineDraft {
+    InvoiceLineDraft { product_id: None, description: "Something".into(), quantity: 1000, unit_price_cents: Some(100_000), account_id: None, tax_rate_id: None, tax_auto: Some(true), tax_category: category }
+}
+
+#[tokio::test]
+async fn a_line_left_to_the_app_is_taxed_once_everything_is_known_and_the_invoice_waits_until_then() {
+    let b = Billing::new(TaxBasis::Cash).await;
+    let (s, c, human) = (&b.f.store, b.f.company, &b.f.human);
+    s.set_sales_tax_source(human, c, "CA", Some("example")).await.unwrap();
+    let moved = |address: &str| CustomerDraft { name: "Globex LLC".into(), address: address.into(), ..Default::default() };
+    s.update_customer(human, c, b.customer, &moved("7 Example St\nSpringfield, CA 90001")).await.unwrap();
+    // A rate the owner chose, and no tax by choice, stay as they are.
+    let chosen = b.line(100_000, None, true);
+    let none = InvoiceLineDraft { tax_auto: Some(false), ..b.line(100_000, None, false) };
+    let draft = InvoiceDraft {
+        customer_id: b.customer,
+        issue_date: day("2026-03-01"),
+        due_date: None,
+        reference: String::new(),
+        note: String::new(),
+        lines: vec![left_to_the_app(Some(TaxCategory::Goods)), left_to_the_app(Some(TaxCategory::Services)), left_to_the_app(None), chosen, none],
+    };
+    let page = s.save_invoice_draft(human, c, None, &draft, day(TODAY)).await.unwrap();
+    let id = page.invoice.id;
+    let open: Vec<bool> = page.lines.iter().map(|l| l.tax_open.is_some()).collect();
+    assert_eq!((open, page.tax_cents), (vec![true, true, true, false, false], 10_000));
+    let refused = s.issue_invoice(human, c, id, day(TODAY)).await.unwrap_err().to_string();
+    assert!(refused.contains("line 1 is not settled"), "{refused}");
+    assert!(sqlx::query("UPDATE invoices SET issued_at = 'x' WHERE id = ?1").bind(id).execute(&s.pool).await.is_err());
+
+    let Sale::At { address, seller_within, .. } = s.sale_to(c, b.customer).await.unwrap().0 else { panic!("the state is one of the chosen") };
+    let found = FoundRate { rate_ppm: 87_500, matched: Matched::Address, parts: Vec::new(), notes: Vec::new() };
+    s.remember_rate(&b.f.maker, c, "example", &rate_key(&address, seller_within, day("2026-03-01")), &found, day("2026-03-01")).await.unwrap();
+    s.set_sales_tax_rule(human, c, "CA", TaxCategory::Services, Some(false)).await.unwrap();
+    let mut settled = draft.clone();
+    settled.lines[2].tax_category = Some(TaxCategory::Goods);
+    let page = s.save_invoice_draft(human, c, Some(id), &settled, day(TODAY)).await.unwrap();
+    let taxes: Vec<_> = page.lines.iter().map(|l| (l.tax_ppm, l.tax_place.as_deref())).collect();
+    assert_eq!(taxes, [(Some(87_500), Some("Springfield, CA")), (None, None), (Some(87_500), Some("Springfield, CA")), (Some(100_000), None), (None, None)]);
+    assert_eq!((page.taxes[0].name.as_str(), page.tax_cents), ("Sales tax", 27_500));
+
+    // What changed since the draft was saved is not issued unseen.
+    s.set_sales_tax_rule(human, c, "CA", TaxCategory::Services, Some(true)).await.unwrap();
+    assert!(s.issue_invoice(human, c, id, day(TODAY)).await.unwrap_err().to_string().contains("line 2 has changed"));
+    s.save_invoice_draft(human, c, Some(id), &settled, day(TODAY)).await.unwrap();
+    let issued = s.issue_invoice(human, c, id, day(TODAY)).await.unwrap();
+    assert_eq!(issued.tax_cents, 36_250);
+    // And what changes later does not reach an issued invoice.
+    s.set_sales_tax_rule(human, c, "CA", TaxCategory::Services, Some(false)).await.unwrap();
+    s.update_customer(human, c, b.customer, &moved("Springfield, NV 89001")).await.unwrap();
+    assert_eq!(b.page(id).await.tax_cents, 36_250);
+    let elsewhere = s.try_invoice_draft(human, c, &InvoiceDraft { lines: vec![left_to_the_app(None)], ..draft }, day(TODAY)).await.unwrap();
+    assert_eq!((elsewhere.tax_cents, elsewhere.lines[0].tax_open.clone()), (0, None));
 }
