@@ -30,6 +30,7 @@ Conventions
 - Money is integer cents. In journal lines a debit is positive and a credit is negative; every entry must sum to zero.
 - Bank transaction amounts are positive for money into the account and negative for money out.
 - Dates are YYYY-MM-DD.
+- A year in a report is the company's fiscal year, which ends with the month in fiscal_year_end_month (list_companies). 12 is a calendar year.
 
 How changes are made
 - Nothing is written to the ledger directly. A maker proposes a change with a rationale; a different session reviews it.
@@ -139,7 +140,7 @@ fn page_view_prop() -> Value {
 
 const TOOLS: &[ToolSpec] = &[
     ToolSpec { name: "get_guide", needs: Action::Read, description: "Read the bookkeeping conventions and the procedure for your role. Call this first in every session.", schema: || object(json!({}), &[]) },
-    ToolSpec { name: "list_companies", needs: Action::Read, description: "List companies with their entity type, tax basis, and period lock date.", schema: || object(json!({}), &[]) },
+    ToolSpec { name: "list_companies", needs: Action::Read, description: "List companies with their entity type, tax basis, the month their fiscal year ends in, and period lock date.", schema: || object(json!({}), &[]) },
     ToolSpec { name: "list_accounts", needs: Action::Read, description: "List the chart of accounts.", schema: || object(json!({ "company_id": company_prop() }), &[]) },
     ToolSpec { name: "list_bank_accounts", needs: Action::Read, description: "List the accounts whose lines are imported from files, with the ledger account each one posts to. 'feed' is 'bank' for a bank or card; any other feed is a payment platform (see list_platforms). 'connected' is true when sync_account can pull its new lines.", schema: || object(json!({ "company_id": company_prop() }), &[]) },
     ToolSpec {
@@ -613,7 +614,7 @@ const TOOLS: &[ToolSpec] = &[
     ToolSpec {
         name: "profit_and_loss",
         needs: Action::Read,
-        description: "Income, expenses and net income for entries dated within a period. Amounts are in cents, shown as positive for normal income and expenses. Leave both dates out for all dates.",
+        description: "Income, expenses and net income for entries dated within a period. Amounts are in cents, shown as positive for normal income and expenses. Leave both dates out for all dates. For a year, use the company's fiscal year: list_companies gives the month it ends in as fiscal_year_end_month.",
         schema: || object(json!({
             "company_id": company_prop(),
             "from": { "type": "string", "description": "First day, YYYY-MM-DD." },
@@ -623,7 +624,7 @@ const TOOLS: &[ToolSpec] = &[
     ToolSpec {
         name: "balance_sheet",
         needs: Action::Read,
-        description: "Assets, liabilities and equity at the end of a day (today if omitted). Equity includes computed lines for earlier years' earnings and this year's net income. 'balanced' should always be true.",
+        description: "Assets, liabilities and equity at the end of a day (today if omitted). Equity includes computed lines for the earnings of earlier fiscal years and the net income of the fiscal year the day falls in. 'balanced' should always be true.",
         schema: || object(json!({ "company_id": company_prop(), "as_of": { "type": "string", "description": "YYYY-MM-DD" } }), &[]),
     },
     ToolSpec {

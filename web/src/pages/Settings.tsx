@@ -7,6 +7,7 @@ import { ConnectionSettings, ConnectPanel, useSources } from '../connection'
 import { day, when } from '../format'
 import { Mailboxes } from '../mailbox'
 import { OwnerPaidPanel, OwnerPaidSettings } from '../ownerpaid'
+import { useRefresh } from '../refresh'
 import { go } from '../router'
 import { Button, ErrorNote, Field, Input, Notice, PageTitle, Section, Select, Tabs } from '../ui'
 import { Version } from '../updates'
@@ -27,7 +28,7 @@ const formOf = (c: Company) => ({
 })
 
 function CompanyDetails({ company }: { company: Company }) {
-  const queryClient = useQueryClient()
+  const refresh = useRefresh()
   const saved = formOf(company)
   const [form, setForm] = useState(saved)
   const set = (patch: Partial<typeof saved>) => setForm((f) => ({ ...f, ...patch }))
@@ -36,7 +37,7 @@ function CompanyDetails({ company }: { company: Company }) {
     mutationFn: () => api<Company>(`/companies/${company.id}/settings`, { method: 'POST', body: form }),
     onSuccess: (c) => {
       setForm(formOf(c))
-      queryClient.invalidateQueries({ queryKey: ['companies'] })
+      refresh()
     },
   })
   return (

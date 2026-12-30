@@ -18,6 +18,14 @@ Everything is in one folder: `books.db` and `documents/`. Settings, under Books 
 - `Import/QuickBooks Online journal.csv`, in the columns its journal import asks for, split so that each file stays under its 1,000 rows. Accounts are matched by name and must exist there first. Other software can import the Journal sheet by matching columns; no format of its own is made for it.
 - `Files/<year>/<month>/<vendor>/`: every document that supports an entry or bank line in the span, or is dated in it.
 
+## Reports
+
+Profit and loss covers a span of dates. The balance sheet and trial balance are as of a day.
+
+- **Years follow the fiscal year.** Settings, under Company, has the month it ends in. The year and quarter to date and the last year on Reports, the figures for the year on Home, and the balance sheet all go by it (`crates/core/src/reports.rs`). Changing it changes how reports divide the books, and no entry.
+- **Earnings on the balance sheet are worked out, not posted.** Income and expense accounts are never closed. What they add up to before the fiscal year of the report's day is shown as retained earnings, and since then as net income.
+- **The accounting method does not change a report.** Reports show the entries as they were posted. The method says how entries are to be made.
+
 ## New versions
 
 The desktop app looks for newer versions of itself when it starts and once a day (`crates/server/src/updates.rs`). Settings, under Version, shows the result, and there the owner can look at once, turn the daily look off, and choose whether to be offered betas. Someone who installed a beta is offered them unless they turn that off.
