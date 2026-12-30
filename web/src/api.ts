@@ -788,10 +788,36 @@ export type Customer = {
   credit_cents: number
 }
 
-export type Product = { id: number; name: string; description: string; unit_price_cents: number; account_id: number | null; tax_rate_id: number | null; is_active: boolean }
+export type Product = { id: number; name: string; description: string; unit_price_cents: number; account_id: number | null; tax_rate_id: number | null; tax_category: string | null; is_active: boolean }
 
 /** `rate_ppm` is in parts per million: 88750 is 8.875%. */
 export type TaxRate = { id: number; name: string; rate_ppm: number; is_active: boolean }
+
+/** For each tax category whether it is taxed in a state. Null where the owner has not said. */
+export type Taxed = Record<string, boolean | null>
+
+/** Where sales tax rates can be looked up, and what the owner chose and answered for each state. */
+export type SalesTaxSetup = {
+  providers: { id: string; name: string; states: string[]; about: string; website: string; taxed: string }[]
+  /** The states at least one of them covers. */
+  states: { code: string; name: string }[]
+  chosen: { state: string; provider: string; taxed: Taxed; notes: Record<string, string> }[]
+  categories: { id: string; label: string }[]
+}
+
+/** Where a customer is taxed. `state` is null when it is not one the owner added. `key` changes when the rate has to be looked up anew. */
+export type SalesTaxOffer = { state: { code: string; name: string } | null; source: string | null; problem: string | null; key: string | null; taxed: Taxed; notes: Record<string, string> }
+
+export type TaxAnswer = {
+  /** "Springfield, CA" */
+  place: string
+  source: string
+  rate_ppm: number
+  matched: 'address' | 'zip_plus4' | 'zip'
+  parts: { name: string; rate_ppm: number }[]
+  /** What to check, in words for the owner. */
+  notes: string[]
+}
 
 export type InvoiceSettings = {
   name: string
@@ -855,6 +881,11 @@ export type InvoiceLine = {
   tax_rate_id: number | null
   tax_name: string | null
   tax_ppm: number | null
+  tax_category: string | null
+  /** Whether the app settled the tax, and not a person. */
+  tax_auto: boolean
+  /** Why the tax is not settled yet. Until it is, the invoice cannot be issued. */
+  tax_open: string | null
   credited_cents: number
 }
 
@@ -864,7 +895,7 @@ export type InvoiceDraft = {
   due_date: string | null
   reference: string
   note: string
-  lines: { product_id: number | null; description: string; quantity: number; unit_price_cents: number | null; account_id: number | null; tax_rate_id: number | null }[]
+  lines: { product_id: number | null; description: string; quantity: number; unit_price_cents: number | null; account_id: number | null; tax_rate_id: number | null; tax_auto: boolean; tax_category: string | null }[]
 }
 
 export type InvoicePayment = {
