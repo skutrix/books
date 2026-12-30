@@ -3,8 +3,9 @@ import { ArrowLeftRight, ChevronRight, CircleCheck, CloudAlert, FileQuestion, Fi
 import type { ReactNode } from 'react'
 import { api, money, type BankAccount, type BankTransaction, type ChainReport, type Company, type DocumentPage, type MissingReport, type PlatformStatus, type Platforms, type ProfitAndLoss, type Proposal, type StatementCheck, type TrialBalanceRow } from '../api'
 import { useBooksFolder } from '../booksfolder'
-import { count, day, today } from '../format'
+import { count, day } from '../format'
 import { portTaken, usePort } from '../port'
+import { useReportPeriods, yearName } from '../reportperiods'
 import { go, keep } from '../router'
 import { Amount, cx, ErrorNote, Loading, PageTitle, Row, Section, State, Table, Td, Two } from '../ui'
 
@@ -53,13 +54,13 @@ function Todo({ icon: Icon, quiet, children, open }: { icon: LucideIcon; quiet?:
 
 export function Home({ company }: { company: Company }) {
   const base = `/companies/${company.id}`
-  const to = today()
-  const from = `${to.slice(0, 4)}-01-01`
+  const periods = useReportPeriods(company)
+  const { from, to } = periods.data?.year_to_date ?? { from: '', to: '' }
   const balances = useQuery({ queryKey: ['trial-balance', company.id], queryFn: () => api<TrialBalanceRow[]>(`${base}/trial-balance`) })
   const banks = useQuery({ queryKey: ['bank-accounts', company.id], queryFn: () => api<BankAccount[]>(`${base}/bank-accounts`) })
   const platforms = useQuery({ queryKey: ['platforms', company.id], queryFn: () => api<Platforms>(`${base}/platforms`) })
   const position = useQuery({ queryKey: ['position', company.id], queryFn: () => api<Position>(`${base}/position`) })
-  const year = useQuery({ queryKey: ['profit-and-loss', company.id, from, to], queryFn: () => api<ProfitAndLoss>(`${base}/reports/profit-and-loss?from=${from}&to=${to}`) })
+  const year = useQuery({ queryKey: ['profit-and-loss', company.id, from, to], queryFn: () => api<ProfitAndLoss>(`${base}/reports/profit-and-loss?from=${from}&to=${to}`), enabled: from !== '' })
   const proposed = useQuery({ queryKey: ['proposals', company.id, 'proposed'], queryFn: () => api<Proposal[]>(`${base}/proposals?status=proposed&limit=1000`) })
   const escalated = useQuery({ queryKey: ['proposals', company.id, 'escalated'], queryFn: () => api<Proposal[]>(`${base}/proposals?status=escalated&limit=1000`) })
   const missing = useQuery({ queryKey: ['missing-documents', company.id, ''], queryFn: () => api<MissingReport>(`${base}/documents/missing?limit=1`) })
@@ -118,14 +119,14 @@ export function Home({ company }: { company: Company }) {
           ))}
       </PageTitle>
       <div className="space-y-8">
-        <ErrorNote error={balances.error ?? position.error ?? chain.error ?? (chain.data?.ok === false && new Error(`The ledger does not verify: ${chain.data.problem}`))} />
+        <ErrorNote error={balances.error ?? periods.error ?? position.error ?? chain.error ?? (chain.data?.ok === false && new Error(`The ledger does not verify: ${chain.data.problem}`))} />
 
         <div className="grid grid-cols-2 items-start gap-x-8 gap-y-4 border-b border-line pb-6 @3xl:grid-cols-4">
           <Figure label="Cash in bank" cents={p?.cash_cents} note={p !== undefined && p.unposted_lines > 0 && `${money(p.cash_with_unposted_cents)} with unposted lines`} open={() => go('/bank')} />
-          <Figure label="Income this year" cents={year.data?.income.total_cents} open={reports} />
-          <Figure label="Expenses this year" cents={year.data?.expenses.total_cents} open={reports} />
+          <Figure label={`Income this ${yearName(company)}`} cents={year.data?.income.total_cents} open={reports} />
+          <Figure label={`Expenses this ${yearName(company)}`} cents={year.data?.expenses.total_cents} open={reports} />
           <Figure
-            label={(year.data?.net_income_cents ?? 0) < 0 ? 'Net loss this year' : 'Net income this year'}
+            label={`${(year.data?.net_income_cents ?? 0) < 0 ? 'Net loss' : 'Net income'} this ${yearName(company)}`}
             cents={year.data?.net_income_cents}
             note={unpostedChange !== 0 && `${unpostedChange > 0 ? '+' : ''}${money(unpostedChange)} not posted yet`}
             open={reports}

@@ -23,6 +23,10 @@ const GROSS_NAMES: &[&str] = &["amount", "gross"];
 const FEE_NAMES: &[&str] = &["fee"];
 /// How much of the fee is tax. An optional column; without it the two cannot be told apart.
 const WITHHELD_NAMES: &[&str] = &["withheld_tax", "withheld tax"];
+/// The sales tax inside the amount that Stripe Tax collected for the company, and its currency. Optional columns, blank
+/// for the newest rows until Stripe fills them in.
+const COLLECTED_NAMES: &[&str] = &["tax_collected", "tax collected"];
+const TAX_CURRENCY_NAMES: &[&str] = &["tax_currency", "tax currency"];
 const NET_NAMES: &[&str] = &["net"];
 const CREATED_NAMES: &[&str] = &["created (utc)", "created date (utc)", "created_utc", "created"];
 const DESCRIPTION_NAMES: &[&str] = &["description"];
@@ -54,8 +58,8 @@ fn label(kind: &str) -> String {
 }
 
 /// What a balance transaction of this type is, under either export's name for it.
-fn kind_of(kind: &str) -> LineKind {
-    match kind {
+pub(crate) fn kind_of(kind: &str) -> LineKind {
+    match kind.to_lowercase().replace(' ', "_").as_str() {
         "charge" | "payment" => LineKind::Sale,
         "refund" | "payment_refund" | "refund_failure" | "payment_failure_refund" | "partial_capture_reversal" => LineKind::Refund,
         "payout" | "payout_cancel" | "payout_failure" | "payout_reversal" | "transfer" => LineKind::Payout,
@@ -90,7 +94,7 @@ pub(crate) fn push_rows(
     withheld: i64,
     raw: &serde_json::Value,
 ) {
-    let (what, kind) = (kind_of(&kind.to_lowercase().replace(' ', "_")), label(kind));
+    let (what, kind) = (kind_of(kind), label(kind));
     let description = description.split_whitespace().collect::<Vec<_>>().join(" ");
     let about = match (description.is_empty(), source.is_empty()) {
         (false, _) => description,
@@ -106,6 +110,7 @@ pub(crate) fn push_rows(
             external_id: Some(external_id),
             raw: raw.clone(),
             kind: Some(kind),
+            collected_tax_cents: None,
         });
     };
     if gross != 0 {
@@ -130,6 +135,8 @@ pub fn parse(text: &str) -> CoreResult<Vec<ParsedRow>> {
     let gross_col = need(GROSS_NAMES, "amount")?;
     let fee_col = need(FEE_NAMES, "fee")?;
     let withheld_col = column(&headers, WITHHELD_NAMES);
+    let collected_col = column(&headers, COLLECTED_NAMES);
+    let tax_currency_col = column(&headers, TAX_CURRENCY_NAMES);
     let net_col = need(NET_NAMES, "net")?;
     let created_col = need(CREATED_NAMES, "created date")?;
     let type_col = column(&headers, TYPE_NAMES);
@@ -178,6 +185,21 @@ pub fn parse(text: &str) -> CoreResult<Vec<ParsedRow>> {
             headers.iter().enumerate().map(|(i, h)| (h.clone(), serde_json::Value::String(cell(i)))).collect(),
         );
         push_rows(&mut rows, &id, &optional(type_col), &optional(description_col), &optional(source_col), posted_date, gross, fee, withheld, &raw);
+
+        // Tax Stripe withheld to pay itself has its own line, and is not the company's to pay again.
+        let collected = collected_col.map(cents).transpose()?.unwrap_or(0);
+        if collected != 0 && withheld == 0 && matches!(kind_of(&optional(type_col)), LineKind::Sale | LineKind::Refund) {
+            let currency = optional(tax_currency_col);
+            if !currency.is_empty() && !currency.eq_ignore_ascii_case("usd") {
+                return invalid(format!("line {line}: the sales tax is in {currency}, and only US dollars can be split out; leave the tax_collected column out of the export to import the sale with the tax in it"));
+            }
+            if collected.abs() > gross.abs() {
+                return invalid(format!("line {line}: the sales tax is more than the amount it is part of"));
+            }
+            if let Some(row) = rows.iter_mut().rfind(|r| r.external_id.as_deref() == Some(id.as_str())) {
+                row.collected_tax_cents = Some(collected.abs() * gross.signum());
+            }
+        }
     }
     if rows.is_empty() {
         return invalid("the file has no transaction rows");
@@ -217,6 +239,22 @@ txn_3,2026-03-13 12:00:00,usd,-10.00,-1.00,-1.00,-9.00,refund,re_1,\n";
             ]
         );
         assert_eq!((counterpart("txn_1:fee").as_deref(), counterpart("txn_1:tax").as_deref(), counterpart("txn_1")), (Some("txn_1:tax"), Some("txn_1:fee"), None));
+    }
+
+    #[test]
+    fn sales_tax_the_company_collected_is_noted_on_the_line_it_is_part_of() {
+        let head = "balance_transaction_id,created_utc,currency,gross,fee,withheld_tax,net,reporting_category,tax_collected,tax_currency\n";
+        let read = |line: &str| parse(&format!("{head}{line}\n"));
+        let noted = |line: &str| read(line).unwrap().into_iter().map(|r| (r.amount_cents, r.collected_tax_cents)).collect::<Vec<_>>();
+        assert_eq!(noted("txn_1,2026-03-13 10:00:00,usd,108.00,3.00,,105.00,charge,8.00,usd"), [(10800, Some(800)), (-300, None)], "the line keeps Stripe's amount");
+        // Whichever sign Stripe gives the tax of a refund, it is part of what was given back.
+        for tax in ["4.00", "-4.00"] {
+            assert_eq!(noted(&format!("txn_2,2026-03-14 10:00:00,usd,-54.00,0.00,,-54.00,refund,{tax},usd")), [(-5400, Some(-400))]);
+        }
+        assert_eq!(noted("txn_3,2026-03-13 10:00:00,usd,50.00,0.00,,50.00,charge,,"), [(5000, None)], "not known yet");
+        assert_eq!(noted("txn_4,2026-03-13 10:00:00,usd,10.80,1.30,0.80,9.50,charge,0.80,usd")[0], (1080, None), "Stripe pays this tax itself");
+        assert!(read("txn_5,2026-03-13 10:00:00,usd,108.00,3.00,,105.00,charge,7.00,eur").unwrap_err().to_string().contains("only US dollars"));
+        assert!(read("txn_6,2026-03-13 10:00:00,usd,5.00,0.00,,5.00,charge,8.00,usd").unwrap_err().to_string().contains("more than the amount"));
     }
 
     #[test]

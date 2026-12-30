@@ -24,6 +24,10 @@ struct Fake {
     transactions: Vec<Value>,
     pending_cents: i64,
     queries: Vec<HashMap<String, String>>,
+    /// What the other addresses answer, by path. A list is an array, and is filtered by nothing.
+    objects: HashMap<String, Value>,
+    /// Addresses the key has no permission for.
+    forbidden: Vec<String>,
 }
 
 type Shared = Arc<Mutex<Fake>>;
@@ -64,6 +68,26 @@ async fn balance(State(fake): State<Shared>, headers: HeaderMap) -> (StatusCode,
     )
 }
 
+/// Any other address: one object, or a list of them.
+async fn object(State(fake): State<Shared>, headers: HeaderMap, uri: axum::http::Uri) -> (StatusCode, Json<Value>) {
+    let fake = fake.lock().unwrap();
+    if let Some(refusal) = denied(&headers, &fake) {
+        return refusal;
+    }
+    if fake.forbidden.iter().any(|path| uri.path().starts_with(path)) {
+        return (StatusCode::FORBIDDEN, Json(json!({ "error": { "message": "The provided key does not have the required permissions." } })));
+    }
+    // A list is asked for with a filter, which picks what is kept under it; without one it is empty.
+    let wanted = uri.query().unwrap_or_default();
+    match fake.objects.get(uri.path()) {
+        Some(object) => (StatusCode::OK, Json(object.clone())),
+        None => {
+            let kept = fake.objects.iter().find(|(name, _)| name.split_once('?').is_some_and(|(path, id)| path == uri.path() && wanted.contains(id)));
+            (StatusCode::OK, Json(json!({ "object": "list", "has_more": false, "data": kept.map_or(json!([]), |(_, list)| list.clone()) })))
+        }
+    }
+}
+
 fn transaction(id: &str, kind: &str, amount: i64, fee: i64, created: i64, description: &str) -> Value {
     json!({ "id": id, "object": "balance_transaction", "type": kind, "amount": amount, "fee": fee, "net": amount - fee,
             "currency": "usd", "created": created, "description": description, "source": format!("src_{id}"), "status": "available" })
@@ -80,7 +104,7 @@ struct World {
 impl World {
     async fn new() -> Self {
         let fake: Shared = Arc::new(Mutex::new(Fake { key: KEY.into(), ..Default::default() }));
-        let app = Router::new().route("/v1/balance_transactions", get(list)).route("/v1/balance", get(balance)).with_state(fake.clone());
+        let app = Router::new().route("/v1/balance_transactions", get(list)).route("/v1/balance", get(balance)).fallback(get(object)).with_state(fake.clone());
         let listener = tokio::net::TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0))).await.unwrap();
         let stripe = format!("http://{}", listener.local_addr().unwrap());
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -312,6 +336,82 @@ async fn a_sync_tells_withheld_tax_from_the_fee_and_corrects_what_an_earlier_one
     let (_, listed) = w.api(&ui, "GET", &format!("/companies/{company}/platforms"), None).await;
     let platform = &listed["platforms"][0];
     assert_eq!((&platform["totals"]["fee"], &platform["totals"]["withheld_tax"], &platform["clearing_cents"]), (&json!(-100), &json!(-200), &json!(1700)));
+}
+
+#[tokio::test]
+async fn sales_tax_is_found_behind_each_charge_and_refund_and_earlier_sales_are_put_to_the_owner() {
+    let w = World::new().await;
+    let ui = w.running.ui_token.clone();
+    let (_, company) = w.api(&ui, "POST", "/companies", Some(json!({ "name": "Acme Inc", "entity_type": "c_corp", "tax_basis": "cash" }))).await;
+    let company = company["id"].as_i64().unwrap();
+    let platforms = format!("/companies/{company}/platforms");
+    let (_, listed) = w.api(&ui, "GET", &platforms, None).await;
+    let offer = listed["offers"].as_array().unwrap().iter().find(|o| o["feed"] == "stripe").unwrap().clone();
+    let offered = |role: &str, what: &str| offer["accounts"].as_array().unwrap().iter().find(|a| a["role"] == role).unwrap()[what].clone();
+    let mut setup = json!({ "feed": "stripe", "clearing": offered("clearing", "suggested"), "accounts": { "sales": offered("sales", "suggested"), "fees": offered("fees", "suggested") } });
+    let (status, stripe) = w.api(&ui, "POST", &platforms, Some(setup.clone())).await;
+    assert_eq!(status, StatusCode::OK, "{stripe}");
+    let base = format!("/companies/{company}/bank-accounts/{}/connection", stripe["bank_account_id"]);
+
+    let from = |id: &str, kind: &str, amount: i64, fee: i64, created: i64, source: &str| {
+        let mut t = transaction(id, kind, amount, fee, created, "");
+        t["source"] = json!(source);
+        t
+    };
+    let mut managed = from("txn_3", "charge", 1080, 130, 1767722520, "ch_managed");
+    managed["fee_details"] = json!([{ "amount": 50, "type": "stripe_fee" }, { "amount": 80, "type": "withheld_tax" }]);
+    {
+        let mut fake = w.fake.lock().unwrap();
+        fake.forbidden = ["/v1/charges", "/v1/invoice_payments", "/v1/checkout", "/v1/credit_notes", "/v1/refunds"].map(String::from).to_vec();
+        fake.objects = [
+            ("/v1/charges/ch_invoice", json!({ "id": "ch_invoice", "amount": 10800, "payment_intent": "pi_invoice" })),
+            ("/v1/charges/ch_checkout", json!({ "id": "ch_checkout", "amount": 2160, "payment_intent": "pi_checkout" })),
+            ("/v1/charges/ch_plain", json!({ "id": "ch_plain", "amount": 700, "payment_intent": "pi_plain" })),
+            ("/v1/invoice_payments?pi_invoice", json!([{ "id": "inpay_1", "amount_paid": 10800, "amount_requested": 10800, "invoice": { "id": "in_1", "total": 10800, "total_taxes": [{ "amount": 800 }] } }])),
+            ("/v1/checkout/sessions?pi_checkout", json!([{ "id": "cs_1", "amount_total": 2160, "total_details": { "amount_tax": 160 } }])),
+            ("/v1/refunds/re_1", json!({ "id": "re_1", "amount": 5400, "created": 1767809000, "charge": "ch_invoice", "status": "succeeded" })),
+            ("/v1/refunds?ch_invoice", json!([{ "id": "re_1", "amount": 5400, "created": 1767809000, "charge": "ch_invoice", "status": "succeeded" }])),
+        ]
+        .map(|(path, answer)| (path.to_string(), answer))
+        .into();
+        fake.transactions = vec![from("txn_1", "charge", 10800, 0, 1767636120, "ch_invoice"), managed];
+    }
+
+    // With no account for the tax, a key for the balance is enough, and the tax is in sales.
+    let key = json!({ "credentials": { "api_key": KEY } });
+    assert_eq!(w.api(&ui, "POST", &format!("{base}/connect"), Some(key.clone())).await.0, StatusCode::OK);
+    assert_eq!(w.api(&ui, "POST", &format!("{base}/sync"), None).await.1["auto_posted"], 4);
+
+    // Choosing the account calls for more access. Until the key has it nothing is imported with the tax in it.
+    setup["accounts"]["taxes"] = json!({ "new_account": offered("taxes", "new_account") });
+    let (status, _) = w.api(&ui, "POST", &format!("{platforms}/{}", stripe["bank_account_id"]), Some(setup)).await;
+    assert_eq!(status, StatusCode::OK);
+    w.fake.lock().unwrap().transactions.extend([
+        from("txn_4", "charge", 2160, 0, 1767722530, "ch_checkout"),
+        from("txn_5", "charge", 700, 0, 1767722540, "ch_plain"),
+        from("txn_6", "refund", -5400, 0, 1767809000, "re_1"),
+    ]);
+    for path in ["sync", "connect"] {
+        let (status, refused) = w.api(&ui, "POST", &format!("{base}/{path}"), Some(key.clone())).await;
+        assert!(status == StatusCode::BAD_REQUEST && refused.to_string().contains("invoice_read"), "{path}: {refused}");
+    }
+    w.fake.lock().unwrap().forbidden.clear();
+    let (_, summary) = w.api(&ui, "POST", &format!("{base}/sync"), None).await;
+    assert_eq!((&summary["new_transactions"], &summary["auto_posted"], &summary["difference_cents"]), (&json!(3), &json!(3), &json!(0)), "{summary}");
+
+    // The new lines are booked apart. The sale already booked waits for the owner; the tax Stripe withheld is not touched.
+    let platform = || async { w.api(&ui, "GET", &platforms, None).await.1["platforms"][0].clone() };
+    let owed = |rows: &Value| rows.as_array().unwrap().iter().find(|r| r["name"] == "Sales tax payable").unwrap()["balance_cents"].clone();
+    let trial = format!("/companies/{company}/trial-balance");
+    let (_, rows) = w.api(&ui, "GET", &trial, None).await;
+    assert_eq!(owed(&rows), json!(-160 + 400), "{rows}");
+    let (_, asked) = w.api(&ui, "GET", &format!("/companies/{company}/proposals?status=escalated"), None).await;
+    assert_eq!(asked.as_array().unwrap().len(), 1, "{asked}");
+    assert!(asked[0]["rationale"].as_str().unwrap().contains("$8.00"), "{asked}");
+    assert_eq!(w.api(&ui, "POST", &format!("/proposals/{}/approve", asked[0]["id"]), None).await.0, StatusCode::OK);
+    assert_eq!(owed(&w.api(&ui, "GET", &trial, None).await.1), json!(-800 - 160 + 400));
+    let totals = platform().await["totals"].clone();
+    assert_eq!((&totals["sale"], &totals["refund"], &totals["tax"], &totals["withheld_tax"]), (&json!(10000 + 1080 + 2000 + 700), &json!(-5000), &json!(560), &json!(-80)));
 }
 
 #[tokio::test]

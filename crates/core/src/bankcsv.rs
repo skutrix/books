@@ -44,6 +44,8 @@ pub struct ParsedRow {
     pub dedup_key: String,
     /// What the line is, for a payment platform.
     pub kind: Option<crate::LineKind>,
+    /// Sales tax the company collected that is inside the amount, signed like it. `None` when the source does not say.
+    pub collected_tax_cents: Option<i64>,
 }
 
 const DATE_NAMES: &[&str] = &["date", "posted date", "posting date", "post date", "transaction date"];
@@ -152,7 +154,7 @@ pub fn parse(text: &str, opts: &CsvOptions) -> CoreResult<Vec<ParsedRow>> {
         let raw = serde_json::Value::Object(
             headers.iter().enumerate().map(|(i, h)| (h.clone(), serde_json::Value::String(cell(i)))).collect(),
         );
-        rows.push(ParsedRow { posted_date, amount_cents, description, external_id, raw, dedup_key, kind: None });
+        rows.push(ParsedRow { posted_date, amount_cents, description, external_id, raw, dedup_key, kind: None, collected_tax_cents: None });
     }
     if rows.is_empty() {
         return invalid("the file has no transaction rows");

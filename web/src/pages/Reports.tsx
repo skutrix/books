@@ -1,36 +1,33 @@
 import { useQuery } from '@tanstack/react-query'
 import { FileDown } from 'lucide-react'
 import { useState } from 'react'
-import { api, money, type AccountType, type BalanceSheet, type Company, type ProfitAndLoss, type ReportLine, type ReportSection, type TrialBalanceRow } from '../api'
+import { api, money, type AccountType, type BalanceSheet, type Company, type ProfitAndLoss, type ReportLine, type ReportPeriods, type ReportSection, type Span, type TrialBalanceRow } from '../api'
 import { ExportPanel } from '../exporting'
-import { day, isoDay, today } from '../format'
+import { day, today } from '../format'
+import { useReportPeriods, yearName } from '../reportperiods'
 import { go, keep, useKept } from '../router'
 import { Button, cx, ErrorNote, Input, Loading, Notice, PageTitle, Select, Tabs } from '../ui'
 import { NO_FILTER } from '../recordfilter'
 
-type Period = { preset: string; from: string; to: string }
-type Range = { from: string; to: string }
+type Period = Span & { preset: string }
 
-function presets(): (Period & { label: string })[] {
-  const now = new Date()
-  const y = now.getFullYear()
-  const to = isoDay(now)
+function presets(periods: ReportPeriods, year: string): (Period & { label: string })[] {
   return [
-    { preset: 'ytd', label: 'This year to date', from: `${y}-01-01`, to },
-    { preset: 'quarter', label: 'This quarter to date', from: isoDay(new Date(y, Math.floor(now.getMonth() / 3) * 3, 1)), to },
-    { preset: 'month', label: 'This month to date', from: isoDay(new Date(y, now.getMonth(), 1)), to },
-    { preset: 'last-year', label: 'Last year', from: `${y - 1}-01-01`, to: `${y - 1}-12-31` },
+    { preset: 'ytd', label: `This ${year} to date`, ...periods.year_to_date },
+    { preset: 'quarter', label: 'This quarter to date', ...periods.quarter_to_date },
+    { preset: 'month', label: 'This month to date', ...periods.month_to_date },
+    { preset: 'last-year', label: `Last ${year}`, ...periods.last_year },
     { preset: 'all', label: 'All dates', from: '', to: '' },
   ]
 }
 
 /** Opens an account's records for the same dates as the report the figure came from. */
-function openAccount(id: number, range: Range) {
+function openAccount(id: number, range: Span) {
   keep(`account.${id}.filter`, { ...NO_FILTER, ...range })
   go(`/accounts/${id}`)
 }
 
-function Line({ line, range }: { line: ReportLine; range: Range }) {
+function Line({ line, range }: { line: ReportLine; range: Span }) {
   const id = line.account_id
   return (
     <tr className={cx(id !== null && 'hover:bg-paper')}>
@@ -49,7 +46,7 @@ function Line({ line, range }: { line: ReportLine; range: Range }) {
   )
 }
 
-function Part({ title, section, range }: { title: string; section: ReportSection; range: Range }) {
+function Part({ title, section, range }: { title: string; section: ReportSection; range: Span }) {
   return (
     <tbody>
       <tr>
@@ -201,11 +198,15 @@ const REPORTS = [
 ]
 
 export function Reports({ company, view }: { company: Company; view?: string }) {
-  const options = presets()
-  const [period, setPeriod] = useKept<Period>('reports.period', options[0])
+  const periods = useReportPeriods(company)
+  const [chosen, setPeriod] = useKept<Period>('reports.period', { preset: 'ytd', from: '', to: '' })
   const [exporting, setExporting] = useState(false)
   const shown = REPORTS.some((r) => r.id === view) ? view! : REPORTS[0].id
   const snapshot = shown !== 'profit-and-loss'
+  if (!periods.data) return periods.error ? <ErrorNote error={periods.error} /> : <Loading rows={10} />
+  const options = presets(periods.data, yearName(company))
+  // Only custom dates are kept as chosen. The others are looked up, so they stay right when the day, the company or its year end changes.
+  const period: Period = options.find((o) => o.preset === chosen.preset) ?? chosen
   // The balances are a snapshot at the period's last day.
   const asOf = period.to || today()
   const edit = (key: 'from' | 'to') => (e: { target: { value: string } }) => setPeriod({ ...period, preset: 'custom', [key]: e.target.value })

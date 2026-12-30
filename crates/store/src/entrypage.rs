@@ -62,6 +62,8 @@ pub struct EntryBankLine {
     pub details: Option<String>,
     /// How much of a fee line imported before the two were told apart is tax the platform withheld, signed like the line.
     pub withheld_tax_cents: Option<i64>,
+    /// How much of a sale or refund is sales tax the company collected and owes, signed like the line.
+    pub collected_tax_cents: Option<i64>,
     /// `booked` when the entry was made from this line, `matched` when the line was found to be the same money.
     pub how: String,
 }
@@ -133,7 +135,8 @@ impl Store {
         .await?;
         let bank_lines: Vec<EntryBankLine> = sqlx::query_as(
             "SELECT t.id, b.name AS bank_account, b.ledger_account_id, t.posted_date, t.amount_cents, t.description, sd.details,
-                    (SELECT w.amount_cents FROM withheld_taxes w WHERE w.bank_transaction_id = t.id) AS withheld_tax_cents,
+                    (SELECT w.amount_cents FROM line_taxes w WHERE w.bank_transaction_id = t.id AND w.role = 'sales') AS withheld_tax_cents,
+                    (SELECT w.amount_cents FROM line_taxes w WHERE w.bank_transaction_id = t.id AND w.role = 'taxes') AS collected_tax_cents,
                     CASE WHEN t.id = e.bank_transaction_id THEN 'booked' ELSE 'matched' END AS how
              FROM journal_entries e
              JOIN bank_transactions t ON t.id = e.bank_transaction_id OR t.id IN (SELECT m.bank_transaction_id FROM bank_matches m WHERE m.entry_id = e.id)

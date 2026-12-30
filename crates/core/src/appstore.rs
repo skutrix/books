@@ -118,7 +118,7 @@ pub fn parse(text: &str, commission: u32, rates: &Rates) -> CoreResult<Vec<Parse
         let occurrence = same.to_string();
         let mut push = |part: &str, amount_cents: i64, description: String, kind: LineKind| {
             if amount_cents != 0 {
-                rows.push(ParsedRow { posted_date: row.ends, amount_cents, description, external_id: None, raw: raw.clone(), dedup_key: sha(&["appstore", part, &said, &occurrence]), kind: Some(kind) });
+                rows.push(ParsedRow { posted_date: row.ends, amount_cents, description, external_id: None, raw: raw.clone(), dedup_key: sha(&["appstore", part, &said, &occurrence]), kind: Some(kind), collected_tax_cents: None });
             }
         };
         let (name, kind) = if net < 0 { ("refund", LineKind::Refund) } else { ("sale", LineKind::Sale) };

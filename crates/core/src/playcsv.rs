@@ -111,6 +111,7 @@ pub fn parse(text: &str) -> CoreResult<Vec<ParsedRow>> {
             raw: serde_json::Value::Object(headers.iter().zip(record.iter()).map(|(h, v)| (h.clone(), v.into())).collect()),
             dedup_key: sha(&key),
             kind: Some(kind),
+            collected_tax_cents: None,
         });
     }
     Ok(rows)
