@@ -25,6 +25,7 @@ pub mod sources;
 pub mod statements;
 pub mod stripeapi;
 pub mod stripecsv;
+pub mod stripetax;
 pub mod textfile;
 pub mod types;
 pub mod updates;

@@ -167,6 +167,7 @@ pub fn router() -> Router<App> {
         .route("/proposals/{id}/{action}", post(act_on_proposal))
         .route("/journal/{id}", get(get_entry))
         .route("/journal/{id}/reverse", post(reverse_entry))
+        .route("/companies/{company}/reports/periods", get(report_periods))
         .route("/companies/{company}/reports/profit-and-loss", get(profit_and_loss))
         .route("/companies/{company}/reports/balance-sheet", get(balance_sheet))
         .route("/companies/{company}/export", get(export_books))
@@ -605,6 +606,10 @@ struct Period {
     from: Option<NaiveDate>,
     to: Option<NaiveDate>,
     as_of: Option<NaiveDate>,
+}
+
+async fn report_periods(State(store): State<App>, Path(company): Path<i64>) -> ApiResult<Value> {
+    ok(store.report_periods(company, chrono::Local::now().date_naive()).await?)
 }
 
 async fn profit_and_loss(State(store): State<App>, Path(company): Path<i64>, Query(q): Query<Period>) -> ApiResult<Value> {

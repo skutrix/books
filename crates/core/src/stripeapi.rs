@@ -2,6 +2,8 @@
 //! export gives, so a file import and an API sync of the same period never
 //! produce a line twice.
 
+use std::collections::HashMap;
+
 use chrono::DateTime;
 use serde::{Deserialize, Serialize};
 
@@ -41,7 +43,24 @@ pub struct BalanceTransaction {
     pub source: Option<serde_json::Value>,
 }
 
-pub fn rows(transactions: &[BalanceTransaction]) -> CoreResult<Vec<ParsedRow>> {
+impl BalanceTransaction {
+    /// The id of what is behind the transaction; empty when there is nothing.
+    pub fn source_id(&self) -> &str {
+        match &self.source {
+            Some(serde_json::Value::String(id)) => id,
+            Some(object) => object.get("id").and_then(|v| v.as_str()).unwrap_or_default(),
+            None => "",
+        }
+    }
+
+    /// Sales tax Stripe took out to pay it itself. It is part of `fee`.
+    pub fn withheld(&self) -> i64 {
+        self.fee_details.iter().filter(|d| d.kind == "withheld_tax").map(|d| d.amount).sum()
+    }
+}
+
+/// `taxes` is the sales tax the company collected in each transaction, by its id, signed like its amount.
+pub fn rows(transactions: &[BalanceTransaction], taxes: &HashMap<String, i64>) -> CoreResult<Vec<ParsedRow>> {
     let mut rows = Vec::new();
     for t in transactions {
         if !t.currency.eq_ignore_ascii_case("usd") {
@@ -53,14 +72,11 @@ pub fn rows(transactions: &[BalanceTransaction]) -> CoreResult<Vec<ParsedRow>> {
         let Some(created) = DateTime::from_timestamp(t.created, 0) else {
             return invalid(format!("Stripe transaction {} has an impossible date", t.id));
         };
-        let source = match &t.source {
-            Some(serde_json::Value::String(id)) => id.clone(),
-            Some(object) => object.get("id").and_then(|v| v.as_str()).unwrap_or_default().to_string(),
-            None => String::new(),
-        };
-        let withheld = t.fee_details.iter().filter(|d| d.kind == "withheld_tax").map(|d| d.amount).sum();
         let raw = serde_json::to_value(t).expect("transaction serializes");
-        push_rows(&mut rows, &t.id, &t.kind, t.description.as_deref().unwrap_or(""), &source, created.date_naive(), t.amount, t.fee, withheld, &raw);
+        push_rows(&mut rows, &t.id, &t.kind, t.description.as_deref().unwrap_or(""), t.source_id(), created.date_naive(), t.amount, t.fee, t.withheld(), &raw);
+    }
+    for row in &mut rows {
+        row.collected_tax_cents = row.external_id.as_ref().and_then(|id| taxes.get(id)).copied();
     }
     Ok(rows)
 }
@@ -119,7 +135,7 @@ mod tests {
 
     #[test]
     fn api_rows_are_the_same_lines_the_csv_export_gives() {
-        let from_api = rows(&sample()).unwrap();
+        let from_api = rows(&sample(), &HashMap::new()).unwrap();
         let csv = "id,Type,Source,Amount,Fee,Net,Currency,Created (UTC),Description\n\
 txn_1,charge,ch_1,20.00,0.88,19.12,usd,2026-01-05 18:02,Subscription creation\n\
 txn_2,payout,po_1,-19.12,0.00,-19.12,usd,2026-01-08 03:10,STRIPE PAYOUT\n\
@@ -141,7 +157,7 @@ txn_4,refund,re_1,-5.00,0.00,-5.00,usd,2026-01-10 03:10,\n";
             ]
         }]))
         .unwrap();
-        let lines: Vec<_> = rows(&sale).unwrap().into_iter().map(|r| (r.description, r.amount_cents)).collect();
+        let lines: Vec<_> = rows(&sale, &HashMap::new()).unwrap().into_iter().map(|r| (r.description, r.amount_cents)).collect();
         assert_eq!(lines, [("Charge: ch_1".to_string(), 1000), ("Stripe fee: ch_1".to_string(), -50), ("Tax withheld by Stripe: ch_1".to_string(), -100)]);
     }
 
@@ -149,10 +165,10 @@ txn_4,refund,re_1,-5.00,0.00,-5.00,usd,2026-01-10 03:10,\n";
     fn other_currencies_and_bad_sums_are_refused() {
         let mut euro = sample();
         euro[0].currency = "eur".into();
-        assert!(rows(&euro).unwrap_err().to_string().contains("only USD"));
+        assert!(rows(&euro, &HashMap::new()).unwrap_err().to_string().contains("only USD"));
         let mut wrong = sample();
         wrong[0].net = 1900;
-        assert!(rows(&wrong).unwrap_err().to_string().contains("does not equal net"));
+        assert!(rows(&wrong, &HashMap::new()).unwrap_err().to_string().contains("does not equal net"));
     }
 
     #[test]

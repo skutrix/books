@@ -89,7 +89,7 @@ This is an early version. It works from bank import to financial reports, and it
 | Profit and loss, balance sheet, trial balance | Tax forms and filing |
 | Invoices to your customers as PDFs, sales tax, credit notes, payment links with Stripe, sending by email, who owes you | Bills to pay |
 | Bank CSV import, rules, reconciliation | Direct bank connections |
-| Stripe, Google Play, App Store | Splitting out sales tax you collect through Stripe |
+| Stripe, Google Play, App Store, with the sales tax you collect kept out of income | |
 | Documents from email, folders and the browser | Reading scans and photos without an assistant |
 | PDF bank and card statements, read by an assistant and checked by another | Scanned statements |
 | Claude Code and Codex, or any assistant that speaks MCP | |

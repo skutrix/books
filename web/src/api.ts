@@ -689,6 +689,10 @@ export type JournalPage = { all_entries: number; shown_entries: number; months: 
 
 export type TrialBalanceRow = { account_id: number; code: string; name: string; type: AccountType; balance_cents: number }
 
+export type Span = { from: string; to: string }
+/** By the company's fiscal year. */
+export type ReportPeriods = { year_to_date: Span; quarter_to_date: Span; month_to_date: Span; last_year: Span }
+
 export type ReportLine = { account_id: number | null; code: string; name: string; amount_cents: number }
 export type ReportSection = { lines: ReportLine[]; total_cents: number }
 export type ProfitAndLoss = { from: string | null; to: string | null; income: ReportSection; expenses: ReportSection; net_income_cents: number }

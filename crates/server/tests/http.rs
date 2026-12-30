@@ -198,6 +198,15 @@ async fn import_propose_review_post_across_api_and_mcp() {
     let (status, _) = h.api(&ui, "POST", &format!("/proposals/{}/approve", manual["id"]), None).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
 
+    // The periods the Reports page offers follow the year end in Settings.
+    let settings = json!({ "name": "Acme Inc", "entity_type": "c_corp", "tax_basis": "cash", "fiscal_year_end_month": 6 });
+    let (status, _) = h.api(&ui, "POST", &format!("/companies/{company_id}/settings"), Some(settings)).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, periods) = h.api(&ui, "GET", &format!("/companies/{company_id}/reports/periods"), None).await;
+    assert_eq!(status, StatusCode::OK, "{periods}");
+    assert!(periods["year_to_date"]["from"].as_str().unwrap().ends_with("-07-01"), "{periods}");
+    assert!(periods["last_year"]["to"].as_str().unwrap().ends_with("-06-30"), "{periods}");
+
     // Statements are the same over the API and MCP.
     let (status, pl) = h.api(&ui, "GET", &format!("/companies/{company_id}/reports/profit-and-loss?from=2000-01-01&to=2100-01-01"), None).await;
     assert_eq!(status, StatusCode::OK, "{pl}");

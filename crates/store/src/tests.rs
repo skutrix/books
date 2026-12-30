@@ -1751,6 +1751,54 @@ async fn moving_or_reversing_an_expense_needs_no_document() {
 }
 
 #[tokio::test]
+async fn reports_follow_the_year_end_the_owner_chose() {
+    let f = fixture().await;
+    let day = |s: &str| NaiveDate::parse_from_str(s, "%Y-%m-%d").unwrap();
+    // One sale on each side of June 30, and one on each side of January 1.
+    for (date, cents) in [("2025-06-30", 10_000), ("2025-07-01", 20_000), ("2026-01-01", 40_000)] {
+        let lines = [(f.checking, cents), (f.sales, -cents)].map(|(account_id, amount_cents)| LineDraft { account_id, amount_cents, memo: String::new() }).to_vec();
+        let draft = EntryDraft { entry_date: day(date), memo: "sale".into(), lines };
+        let p = f.store.propose_journal_entry(&f.human, f.company, &draft, "test", None).await.unwrap().proposal;
+        f.store.approve_proposal(&f.human, p.id, "").await.unwrap();
+    }
+    let year_ends_in = |month: i64| {
+        let settings = crate::CompanySettings {
+            name: "Acme Inc".into(),
+            legal_name: String::new(),
+            entity_type: EntityType::CCorp,
+            tax_basis: TaxBasis::Cash,
+            tax_id: String::new(),
+            state: String::new(),
+            address: String::new(),
+            fiscal_year_end_month: month,
+        };
+        f.store.update_company(&f.human, f.company, settings)
+    };
+    let equity = |as_of: &'static str| {
+        let (store, company) = (&f.store, f.company);
+        async move {
+            let sheet = store.balance_sheet(company, day(as_of)).await.unwrap();
+            assert!(sheet.balanced);
+            sheet.equity.lines.into_iter().map(|l| (l.name, l.amount_cents)).collect::<Vec<_>>()
+        }
+    };
+    let line = |name: &str, cents: i64| (name.to_string(), cents);
+
+    assert_eq!(equity("2026-03-31").await, [line("Retained earnings (before Jan 1, 2026)", 30_000), line("Net income (since Jan 1, 2026)", 40_000)]);
+
+    year_ends_in(6).await.unwrap();
+    assert_eq!(equity("2026-03-31").await, [line("Retained earnings (before Jul 1, 2025)", 10_000), line("Net income (since Jul 1, 2025)", 60_000)]);
+    assert_eq!(equity("2025-06-30").await, [line("Net income (since Jul 1, 2024)", 10_000)], "the year end itself is in the year it ends");
+    assert_eq!(equity("2026-07-01").await, [line("Retained earnings (before Jul 1, 2026)", 70_000)], "a new year starts with no income");
+
+    // The net income in the equity is that of the period the reports offer for the same day.
+    let periods = f.store.report_periods(f.company, day("2026-03-31")).await.unwrap();
+    assert_eq!((periods.last_year.from, periods.last_year.to), (day("2024-07-01"), day("2025-06-30")));
+    let year = f.store.profit_and_loss(f.company, Some(periods.year_to_date.from), Some(periods.year_to_date.to)).await.unwrap();
+    assert_eq!(year.net_income_cents, 60_000);
+}
+
+#[tokio::test]
 async fn the_owner_changes_company_details_and_nobody_else() {
     let f = fixture().await;
     let settings = |name: &str, tax_id: &str, month: i64| crate::CompanySettings {
@@ -2201,6 +2249,121 @@ async fn tax_in_a_fee_not_booked_yet_is_booked_apart_and_closed_periods_are_left
     g.store.lock_period(&g.human, g.company, day("2026-02-28")).await.unwrap();
     g.store.import_bank_csv(&g.maker, g.company, play.bank_account_id, "s.csv", &managed_sales(true), &CsvOptions::default()).await.unwrap();
     assert!(g.store.proposals(g.company, None, 100).await.unwrap().iter().all(|p| p.kind != "journal_batch"));
+}
+
+/// A sale of 108.00 with 8.00 of sales tax and half of it refunded, with or without the column that tells the tax.
+fn taxed_sales(told: bool) -> String {
+    let (head, sale, refund) = if told { (",tax_collected", ",8.00", ",-4.00") } else { ("", "", "") };
+    format!(
+        "id,Type,Amount,Fee,Net,Currency,Created (UTC),Description{head}\n\
+txn_1,charge,108.00,3.00,105.00,usd,2026-02-13 18:02,ch_1{sale}\n\
+txn_2,refund,-54.00,0.00,-54.00,usd,2026-02-14 18:02,re_1{refund}\n"
+    )
+}
+
+fn new_account(code: &str, name: &str, kind: skutrix_books_core::AccountType) -> crate::AccountChoice {
+    crate::AccountChoice::New { new_account: skutrix_books_core::ledger::AccountDraft { code: code.into(), name: name.into(), kind, subtype: None } }
+}
+
+#[tokio::test]
+async fn sales_tax_collected_is_owed_and_not_income() {
+    use skutrix_books_core::{AccountType, Feed};
+    let f = fixture().await;
+    let offers = f.store.platforms(f.company).await.unwrap().offers;
+    let offer = offers.iter().find(|o| o.feed == Feed::Stripe).unwrap();
+    let taxes = offer.accounts.iter().find(|a| a.role == "taxes").unwrap();
+    assert!(taxes.suggested.is_none() && taxes.new_account.kind == AccountType::Liability, "{taxes:?}");
+    let setup = suggested(offer);
+    let stripe = f.store.add_platform(&f.human, f.company, Feed::Stripe, &setup).await.unwrap();
+    let id = stripe.bank_account_id;
+
+    // The tax is known and has no account: neither line is booked as income with the tax in it.
+    let summary = f.store.import_bank_csv(&f.maker, f.company, id, "s.csv", &taxed_sales(true), &CsvOptions::default()).await.unwrap();
+    assert_eq!((summary.new_transactions, summary.auto_posted, summary.uncategorized), (3, 1, 2));
+    let waiting = f.store.bank_transactions(f.company, Some("uncategorized"), 10).await.unwrap();
+    assert_eq!(waiting.iter().map(|t| t.collected_tax_cents).collect::<Vec<_>>(), [Some(-400), Some(800)]);
+
+    // Income is no place for it. Once it has a liability, both lines are booked with the tax apart.
+    let with = |choice: crate::AccountChoice| {
+        let mut later = setup.clone();
+        later.accounts = stripe.accounts.iter().map(|(role, id)| (role.clone(), crate::AccountChoice::Existing { account_id: *id })).collect();
+        later.accounts.insert("taxes".into(), choice);
+        later
+    };
+    let wrong = with(crate::AccountChoice::Existing { account_id: stripe.accounts["sales"] });
+    assert!(f.store.set_platform(&f.human, f.company, id, &wrong).await.unwrap_err().to_string().contains("needs liability"));
+    let status = f.store.set_platform(&f.human, f.company, id, &with(new_account("2310", "Sales tax payable", AccountType::Liability))).await.unwrap();
+    assert_eq!((status.open_lines, status.clearing_cents), (0, 5100));
+    assert_eq!(["sale", "refund", "tax", "fee"].map(|k| status.totals[k]), [10000, -5000, 400, -300]);
+    let rows = f.store.trial_balance(f.company, None).await.unwrap();
+    let balance = |id: i64| rows.iter().find(|r| r.account_id == id).map_or(0, |r| r.balance_cents);
+    assert_eq!((balance(status.accounts["sales"]), balance(status.accounts["taxes"]), balance(status.accounts["fees"])), (-5000, -400, 300));
+    assert!(f.store.proposals(f.company, None, 100).await.unwrap().iter().all(|p| p.kind != "journal_batch"), "nothing to correct");
+
+    // Another platform is offered the same account, so that what is owed is in one place.
+    let offers = f.store.platforms(f.company).await.unwrap().offers;
+    for offer in offers.iter().filter(|o| o.feed != Feed::AppStore) {
+        let offered = offer.accounts.iter().find(|a| a.role == "taxes").unwrap();
+        assert_eq!(offered.suggested, Some(crate::AccountChoice::Existing { account_id: status.accounts["taxes"] }));
+    }
+}
+
+#[tokio::test]
+async fn sales_booked_with_the_tax_in_them_are_corrected_only_by_the_owner_and_only_in_open_periods() {
+    use skutrix_books_core::{AccountType, Feed};
+    for locked in [false, true] {
+        let f = fixture().await;
+        let offers = f.store.platforms(f.company).await.unwrap().offers;
+        let mut setup = suggested(offers.iter().find(|o| o.feed == Feed::Stripe).unwrap());
+        setup.accounts.insert("taxes".into(), new_account("2310", "Sales tax payable", AccountType::Liability));
+        let stripe = f.store.add_platform(&f.human, f.company, Feed::Stripe, &setup).await.unwrap();
+        let import = |told: bool| {
+            let (store, maker, company, id) = (&f.store, &f.maker, f.company, stripe.bank_account_id);
+            async move { store.import_bank_csv(maker, company, id, "s.csv", &taxed_sales(told), &CsvOptions::default()).await.unwrap() }
+        };
+        let balances = || {
+            let (store, company, accounts) = (&f.store, f.company, stripe.accounts.clone());
+            async move {
+                let rows = store.trial_balance(company, None).await.unwrap();
+                ["sales", "taxes"].map(|role| rows.iter().find(|r| r.account_id == accounts[role]).map_or(0, |r| r.balance_cents))
+            }
+        };
+        assert_eq!(import(false).await.auto_posted, 3);
+        assert_eq!(balances().await, [-5400, 0]);
+        if locked {
+            f.store.lock_period(&f.human, f.company, day("2026-02-28")).await.unwrap();
+        }
+
+        // Learning the tax adds no line and posts nothing.
+        for _ in 0..2 {
+            let summary = import(true).await;
+            assert_eq!((summary.new_transactions, summary.auto_posted), (0, 0));
+        }
+        assert_eq!(balances().await, [-5400, 0]);
+        let asked: Vec<_> = f.store.proposals(f.company, None, 100).await.unwrap().into_iter().filter(|p| p.kind == "journal_batch").collect();
+        if locked {
+            assert!(asked.is_empty());
+            continue;
+        }
+        assert_eq!((asked.len(), asked[0].status.as_str()), (1, "escalated"));
+        assert!(asked[0].rationale.contains("2 sales and refunds were booked as income with the tax in, $4.00 in all"), "{}", asked[0].rationale);
+        assert!(is_forbidden(&f.store.approve_proposal(&f.reviewer, asked[0].id, "").await.unwrap_err()));
+        f.store.approve_proposal(&f.human, asked[0].id, "").await.unwrap();
+        assert_eq!(balances().await, [-5000, -400]);
+        import(true).await;
+        assert_eq!(balances().await, [-5000, -400]);
+    }
+}
+
+#[tokio::test]
+async fn the_database_refuses_tax_that_is_not_part_of_its_line() {
+    let f = fixture().await;
+    import(&f).await;
+    let (id, cents): (i64, i64) = sqlx::query_as("SELECT id, amount_cents FROM bank_transactions WHERE amount_cents < 0 LIMIT 1").fetch_one(&f.store.pool).await.unwrap();
+    for wrong in [cents - 1, 0, 1] {
+        let refused = sqlx::query("INSERT INTO line_taxes (bank_transaction_id, amount_cents, role) VALUES (?1, ?2, 'taxes')").bind(id).bind(wrong).execute(&f.store.pool).await;
+        assert!(refused.unwrap_err().to_string().contains("part of its amount"), "{wrong}");
+    }
 }
 
 #[tokio::test]

@@ -197,7 +197,7 @@ impl ApiConnector for GooglePlay {
         Ok(CredentialSummary { hint: account.client_email, warning })
     }
 
-    async fn check(&self, http: &reqwest::Client, credentials: &Credentials) -> StoreResult<()> {
+    async fn check(&self, http: &reqwest::Client, credentials: &Credentials, _reading: &Reading) -> StoreResult<()> {
         let token = self.token(http, credentials).await?;
         let (bucket, email) = (bucket(credentials)?, account(credentials)?.client_email);
         let path = [bucket.as_str(), "o"];
