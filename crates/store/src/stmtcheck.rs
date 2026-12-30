@@ -168,7 +168,7 @@ impl Store {
             findings.push(finding(
                 "before_period",
                 format!(
-                    "The books have nothing for this account from before {start}, when the bank says it stood at {}. Import the earlier months, or ask an assistant in Chat to propose that balance as the opening balance, dated the day before.",
+                    "The books have nothing for this account from before {start}, when the bank says it stood at {}. Import the earlier months, or enter that balance as the opening balance under Accounts, dated the day before. If opening balances are set already, correct their entry.",
                     format_cents(statement.opening_cents)
                 ),
                 opening_difference_cents,

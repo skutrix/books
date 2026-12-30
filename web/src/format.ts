@@ -19,6 +19,11 @@ const pad = (n: number) => String(n).padStart(2, '0')
 export const isoDay = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
 export const today = () => isoDay(new Date())
 
+export function dayBefore(iso: string): string {
+  const [y, m, d] = iso.split('-').map(Number)
+  return isoDay(new Date(y, m - 1, d - 1))
+}
+
 /** "2026-12-18" as "Dec 18", with the year when it is not this one. */
 export function day(iso: string | null | undefined): string {
   if (!iso) return ''

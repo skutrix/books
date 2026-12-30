@@ -24,3 +24,12 @@ export function freeCode(accounts: Account[], kind: Kind): string {
   while (used.has(String(code))) code += 10
   return String(code)
 }
+
+/** The kinds of account in the order of the reports. `creditNormal` ones are shown with their sign turned round. */
+export const TYPES: { type: AccountType; label: string; creditNormal: boolean }[] = [
+  { type: 'asset', label: 'Assets', creditNormal: false },
+  { type: 'liability', label: 'Liabilities', creditNormal: true },
+  { type: 'equity', label: 'Equity', creditNormal: true },
+  { type: 'income', label: 'Income', creditNormal: true },
+  { type: 'expense', label: 'Expenses', creditNormal: false },
+]

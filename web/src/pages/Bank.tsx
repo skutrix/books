@@ -1,12 +1,12 @@
 import { useMutation, useQuery } from '@tanstack/react-query'
-import { ArrowRight, BookOpen, CircleCheck, CircleDashed, Ellipsis, EyeOff, Hourglass, Landmark, Link2, PlugZap, Plus, RefreshCw, SearchX, Tag, Unlink, Upload, type LucideIcon } from 'lucide-react'
+import { ArrowRight, BookOpen, CircleCheck, CircleDashed, Ellipsis, EyeOff, Hourglass, Landmark, Link2, PlugZap, Plus, RefreshCw, SearchX, Tag, Unlink, Upload, X, type LucideIcon } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { api, money, type Account, type BankAccount, type BankLines, type BankTransaction, type Company, type MatchCandidate, type ProposalDetail, type TrialBalanceRow } from '../api'
 import { freeCode, KINDS } from '../chart'
 import { AccountPicker, Combobox } from '../combobox'
 import { ConnectionTrouble, useConnection, useSource } from '../connection'
 import { Evidence } from '../evidence'
-import { day, when } from '../format'
+import { day, plainAmount, toCents, when } from '../format'
 import { BalanceCheck } from '../reconcile'
 import { ImportPanel } from '../importing'
 import { LongList, ROW, useLongList } from '../longlist'
@@ -15,7 +15,7 @@ import { useRefresh } from '../refresh'
 import { go, goBack, useKept } from '../router'
 import { Statements } from '../statements'
 import { useNotify } from '../undo'
-import { Amount, Button, Clip, cx, Empty, ErrorNote, Facts, Field, Input, Loading, Menu, Notice, PageTitle, Row, Section, Segmented, Select, SidePanel, State, Tabs, Td, Th, Two } from '../ui'
+import { Amount, Button, Clip, cx, Empty, ErrorNote, Facts, Field, IconButton, Input, Loading, Menu, Notice, PageTitle, Row, Section, Segmented, Select, SidePanel, State, Tabs, Td, Th, Two } from '../ui'
 
 function NewAccount({ company, accounts, banks, close }: { company: Company; accounts: Account[]; banks: BankAccount[]; close?: () => void }) {
   const refresh = useRefresh()
@@ -164,6 +164,71 @@ function Categorize({ company, txn, accounts, done }: { company: Company; txn: B
   )
 }
 
+type Part = { account_id: number | null; amount: string }
+
+/** Books one payment to several accounts. The parts are shares of the payment, whichever way the money went. */
+function Split({ company, txn, accounts, done }: { company: Company; txn: BankTransaction; accounts: Account[]; done: () => void }) {
+  const refresh = useRefresh()
+  const notify = useNotify()
+  const [parts, setParts] = useState<Part[]>([
+    { account_id: null, amount: '' },
+    { account_id: null, amount: '' },
+  ])
+  const [reason, setReason] = useState('')
+  const setPart = (i: number, patch: Partial<Part>) => setParts(parts.map((p, at) => (at === i ? { ...p, ...patch } : p)))
+  const amounts = parts.map((p) => toCents(p.amount))
+  const left = Math.abs(txn.amount_cents) - amounts.reduce<number>((sum, a) => sum + (a ?? 0), 0)
+  const complete = parts.every((p, i) => p.account_id !== null && amounts[i])
+  const post = useMutation({
+    mutationFn: () =>
+      api(`/companies/${company.id}/bank-transactions/${txn.id}/split`, { method: 'POST', body: { parts: parts.map((p, i) => ({ account_id: p.account_id, amount_cents: amounts[i] })), reason } }),
+    onSettled: refresh,
+    onSuccess: () => {
+      notify(`Posted ${describe(txn)}, split over ${parts.length} accounts.`)
+      done()
+    },
+  })
+  return (
+    <form
+      className="space-y-3"
+      onSubmit={(e) => {
+        e.preventDefault()
+        post.mutate()
+      }}
+    >
+      <div className="space-y-2">
+        <div className="grid grid-cols-[minmax(0,1fr)_6rem_2rem] gap-2 text-xs font-medium text-muted" aria-hidden>
+          <span>Category</span>
+          <span>Amount</span>
+        </div>
+        {parts.map((part, i) => (
+          <div key={i} className="grid grid-cols-[minmax(0,1fr)_6rem_2rem] gap-2">
+            <AccountPicker label={`Category of part ${i + 1}`} accounts={accounts} value={part.account_id} onPick={(account_id) => setPart(i, { account_id })} />
+            <Input className="num text-right" aria-label={`Amount of part ${i + 1}`} value={part.amount} inputMode="decimal" placeholder="0.00" onChange={(e) => setPart(i, { amount: e.target.value })} />
+            {parts.length > 2 && <IconButton icon={X} label={`Remove part ${i + 1}`} onClick={() => setParts(parts.filter((_, at) => at !== i))} />}
+          </div>
+        ))}
+        <div className="flex items-center justify-between gap-3">
+          <Button icon={Plus} variant="ghost" className="-ml-3" onClick={() => setParts([...parts, { account_id: null, amount: left > 0 ? plainAmount(left) : '' }])}>
+            Add part
+          </Button>
+          <span role="status" className={cx('num', left === 0 ? 'text-muted' : 'text-warn')}>
+            {left === 0 ? 'All of it is divided' : left > 0 ? `${money(left)} left to divide` : `${money(-left)} too much`}
+          </span>
+        </div>
+        <p className="text-xs text-muted">Put a minus before what was taken off, such as a fee kept back from a deposit.</p>
+      </div>
+      <Field label="Reason">
+        <Input value={reason} onChange={(e) => setReason(e.target.value)} placeholder="What this payment was for" />
+      </Field>
+      <ErrorNote error={post.error} />
+      <Button variant="primary" type="submit" busy={post.isPending} disabled={!complete || left !== 0 || !reason.trim()}>
+        Post
+      </Button>
+    </form>
+  )
+}
+
 /** Links a line to an entry that is already in the ledger, instead of booking it again. */
 function LinkToEntry({ company, txn, done }: { company: Company; txn: BankTransaction; done: () => void }) {
   const refresh = useRefresh()
@@ -224,7 +289,7 @@ const describe = (t: BankTransaction) => `${t.name} (${money(t.amount_cents)})`
 function TransactionPanel({ company, bank, txn: t, accounts, close, done }: { company: Company; bank: BankAccount; txn: BankTransaction; accounts: Account[]; close: () => void; done: () => void }) {
   const refresh = useRefresh()
   const notify = useNotify()
-  const [how, setHow] = useState<'categorize' | 'link' | 'exclude'>('categorize')
+  const [how, setHow] = useState<'categorize' | 'split' | 'link' | 'exclude'>('categorize')
   const base = `/companies/${company.id}/bank-transactions`
   const post = (path: string, body?: unknown) => api(`${base}/${path}`, { method: 'POST', body }).finally(refresh)
   const linkAgain = (entryId: number) => post(`${t.id}/match`, { entry_id: entryId, note: 'Linked again after the link was removed' })
@@ -314,11 +379,13 @@ function TransactionPanel({ company, bank, txn: t, accounts, close, done }: { co
             onChange={setHow}
             options={[
               { value: 'categorize', label: 'Categorize' },
+              { value: 'split', label: 'Split' },
               { value: 'link', label: 'Link to entry' },
               { value: 'exclude', label: 'Exclude' },
             ]}
           />
           {how === 'categorize' && <Categorize company={company} txn={t} accounts={accounts} done={done} />}
+          {how === 'split' && <Split company={company} txn={t} accounts={accounts} done={done} />}
           {how === 'link' && <LinkToEntry company={company} txn={t} done={done} />}
           {how === 'exclude' && <Exclude exclude={(reason) => exclude.mutate(reason)} busy={exclude.isPending} error={exclude.error} />}
         </div>

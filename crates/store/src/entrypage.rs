@@ -240,6 +240,7 @@ impl Store {
             let _guard = self.write.lock().await;
             let mut tx = self.begin_write().await?;
             crate::proposals::ensure_reversible(&mut tx, company_id, id, &reversal).await?;
+            crate::opening::ensure_correction_stays_first(&mut tx, company_id, id, draft.entry_date).await?;
 
             // The money a bank line shows is a fact: the correction may not change what the entry says about it.
             let bank_accounts: Vec<(i64, String)> = sqlx::query_as(

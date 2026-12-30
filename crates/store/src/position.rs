@@ -119,6 +119,16 @@ impl Store {
                 page: if uncategorized > 0 { "bank" } else { "review" }.into(),
             });
         }
+        let opening = self.opening_state(company_id).await?;
+        if let (Some(date), Some(first)) = (opening.entry_date, opening.first_activity) {
+            if first <= date {
+                problems.push(PositionProblem {
+                    kind: "opening".into(),
+                    text: format!("The opening balances of {date} may count twice: the books now have entries or bank lines from {first} on. Move the balances back or remove them."),
+                    page: "accounts/opening".into(),
+                });
+            }
+        }
         let to_decide: i64 = self.platform_lines_to_decide(company_id, None).await?;
         if to_decide > 0 {
             problems.push(PositionProblem {
