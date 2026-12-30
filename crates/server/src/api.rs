@@ -405,7 +405,7 @@ async fn act_on_proposal(
 }
 
 #[derive(Deserialize)]
-struct RegisterQuery {
+pub(crate) struct RegisterQuery {
     from: Option<NaiveDate>,
     to: Option<NaiveDate>,
     text: Option<String>,
@@ -417,7 +417,7 @@ struct RegisterQuery {
 }
 
 impl RegisterQuery {
-    fn filter(self) -> (skutrix_books_store::RegisterFilter, i64) {
+    pub(crate) fn filter(self) -> (skutrix_books_store::RegisterFilter, i64) {
         let limit = self.limit.unwrap_or(500).clamp(1, 5000);
         let filter = skutrix_books_store::RegisterFilter {
             from: self.from,

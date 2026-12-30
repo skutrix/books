@@ -20,6 +20,7 @@ use sqlx::{FromRow, SqliteConnection};
 use crate::customers::{account_for, account_of_kind, block, invalid, next_number, settings, Uses};
 use crate::journal::{post_entry, post_entry_reversing};
 use crate::platforms::{locked_through, parse_day};
+use crate::register::{months, MonthCount, RegisterFilter};
 use crate::{not_found, now, InvoiceDeposit, InvoiceEmail, InvoicePayment, InvoiceSettings, PayLink, Store, StoreError, StoreResult};
 
 #[derive(Debug, Clone, Deserialize)]
@@ -183,6 +184,17 @@ pub struct PaperLine {
     pub quantity: Option<i64>,
     pub unit_price_cents: Option<i64>,
     pub amount_cents: i64,
+}
+
+/// A part of the invoices, for a list that reads them as it is scrolled.
+#[derive(Debug, Clone, Serialize)]
+pub struct InvoiceList {
+    /// How many there are in all, and how many the view and the filter kept.
+    pub all_invoices: i64,
+    pub shown_invoices: i64,
+    /// The months of the ones kept, by the invoice's date, newest first.
+    pub months: Vec<MonthCount>,
+    pub invoices: Vec<Invoice>,
 }
 
 /// Everything that is on the page of an invoice or a credit note.
@@ -482,6 +494,28 @@ impl Store {
         self.company(company_id).await?;
         let rows = invoice_rows(&mut *self.pool.acquire().await?, company_id, "(?2 IS NULL OR i.customer_id = ?2)", customer_id).await?;
         rows.iter().map(|r| r.listed(today)).collect()
+    }
+
+    /// A part of a company's invoices, newest first, with the count and months of all that fit. `view` is `all`, `draft`,
+    /// `open` for what is still owed, `late` or `paid`.
+    pub async fn invoice_list(&self, company_id: i64, view: &str, filter: &RegisterFilter, limit: i64, today: NaiveDate) -> StoreResult<InvoiceList> {
+        let fits: fn(&Invoice) -> bool = match view {
+            "all" => |_| true,
+            "draft" => |i| i.state == InvoiceState::Draft,
+            "open" => |i| i.owed_cents > 0,
+            "late" => |i| i.days_late > 0,
+            "paid" => |i| i.state == InvoiceState::Paid,
+            _ => return invalid(format!("unknown view {view:?}; use all, draft, open, late or paid")),
+        };
+        let narrow = filter.narrow()?;
+        let mut invoices = self.invoices(company_id, None, today).await?;
+        let all_invoices = invoices.len() as i64;
+        invoices.retain(|i| {
+            let text = [i.number.as_deref().unwrap_or("draft"), &i.customer, &i.reference, &crate::dollars(i.total_cents)].join(" ");
+            fits(i) && narrow.keeps(&i.issue_date, &[i.total_cents], &text)
+        });
+        let months = months(invoices.iter().map(|i| i.issue_date.as_str()));
+        Ok(InvoiceList { all_invoices, shown_invoices: invoices.len() as i64, months, invoices: narrow.part(invoices, limit) })
     }
 
     pub async fn invoice(&self, company_id: i64, id: i64, today: NaiveDate) -> StoreResult<InvoicePage> {

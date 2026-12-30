@@ -5,6 +5,7 @@ import { api, fetchFile, money, type Account, type BankTransaction, type Company
 import { useBooksFolder } from './booksfolder'
 import { AccountPicker, Combobox } from './combobox'
 import { day, plainAmount, today, toPositiveCents } from './format'
+import { ROW } from './longlist'
 import { useRefresh } from './refresh'
 import { go } from './router'
 import { askWhere, saveTo } from './saving'
@@ -65,45 +66,48 @@ export function InvoiceStanding({ invoice: i }: { invoice: Invoice }) {
   return <State icon={Clock} label={part ? `${part}due ${day(i.due_date)}` : `Due ${day(i.due_date)}`} />
 }
 
-/** How many invoices are drawn before the rest is asked for. */
+/** The head of a list of invoices. `ofOne` leaves the customer out, on their own page. */
+export const invoiceHead = (ofOne?: boolean) => (
+  <>
+    <Th className="w-28">Number</Th>
+    <Th>{ofOne ? 'Reference' : 'Customer'}</Th>
+    <Th className="w-26 @max-2xl:hidden">Date</Th>
+    <Th className="w-48 @max-xl:w-36">Status</Th>
+    <Th right className="w-28 @max-xl:hidden">
+      Total
+    </Th>
+    <Th right className="w-28">
+      Owed
+    </Th>
+  </>
+)
+
+/** One invoice in a list. `index` is its place in one that is only partly drawn. */
+export const invoiceRow = (i: Invoice, ofOne?: boolean, index?: number) => (
+  <Row key={i.id} index={index} height={index === undefined ? undefined : ROW} open={() => go(`/invoices/${i.id}`)}>
+    <Td className="num">{i.number ?? <span className="text-muted">Draft</span>}</Td>
+    <Td>{ofOne ? <span className="block truncate text-muted">{i.reference}</span> : <Two main={i.customer} sub={i.reference} />}</Td>
+    <Td className="num text-muted @max-2xl:hidden">{day(i.issue_date)}</Td>
+    <Td>
+      <InvoiceStanding invoice={i} />
+    </Td>
+    <Td right className="@max-xl:hidden">
+      {money(i.total_cents)}
+    </Td>
+    <Td right>{i.owed_cents !== 0 && <Amount cents={i.owed_cents} />}</Td>
+  </Row>
+)
+
+/** How many of a customer's invoices are drawn before the rest is asked for. */
 const FIRST = 200
 
-export function InvoiceTable({ invoices, ofOne }: { invoices: Invoice[]; /** Leaves the customer out, on their own page. */ ofOne?: boolean }) {
+/** The invoices of one customer. */
+export function CustomerInvoices({ invoices }: { invoices: Invoice[] }) {
   const [all, setAll] = useState(false)
   const shown = all ? invoices : invoices.slice(0, FIRST)
   return (
     <>
-      <Table
-        head={
-          <>
-            <Th className="w-28">Number</Th>
-            <Th>{ofOne ? 'Reference' : 'Customer'}</Th>
-            <Th className="w-26 @max-2xl:hidden">Date</Th>
-            <Th className="w-48 @max-xl:w-36">Status</Th>
-            <Th right className="w-28 @max-xl:hidden">
-              Total
-            </Th>
-            <Th right className="w-28">
-              Owed
-            </Th>
-          </>
-        }
-      >
-        {shown.map((i) => (
-          <Row key={i.id} open={() => go(`/invoices/${i.id}`)}>
-            <Td className="num">{i.number ?? <span className="text-muted">Draft</span>}</Td>
-            <Td>{ofOne ? <span className="block truncate text-muted">{i.reference}</span> : <Two main={i.customer} sub={i.reference} />}</Td>
-            <Td className="num text-muted @max-2xl:hidden">{day(i.issue_date)}</Td>
-            <Td>
-              <InvoiceStanding invoice={i} />
-            </Td>
-            <Td right className="@max-xl:hidden">
-              {money(i.total_cents)}
-            </Td>
-            <Td right>{i.owed_cents !== 0 && <Amount cents={i.owed_cents} />}</Td>
-          </Row>
-        ))}
-      </Table>
+      <Table head={invoiceHead(true)}>{shown.map((i) => invoiceRow(i, true))}</Table>
       {shown.length < invoices.length && (
         <Button variant="ghost" className="mt-2" onClick={() => setAll(true)}>
           Show all {invoices.length.toLocaleString('en-US')}
