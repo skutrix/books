@@ -6,6 +6,7 @@ use skutrix_books_core::bankcsv::{CsvOptions, ParsedRow};
 use skutrix_books_core::sources;
 use skutrix_books_core::ledger::EntryDraft;
 use skutrix_books_core::money::format_cents;
+use skutrix_books_core::platforms::PlatformRole;
 use skutrix_books_core::policy::{ensure, Action};
 use skutrix_books_core::rules::best_match;
 use skutrix_books_core::statements::{pair_lines, Listed};
@@ -16,7 +17,7 @@ use sha2::{Digest, Sha256};
 use sqlx::SqliteConnection;
 
 use crate::journal::post_entry;
-use crate::platforms::settle_lines;
+use crate::platforms::{note_tax, settle_lines};
 use crate::proposals::{insert_proposal, mark_posted};
 use crate::register::{months, MonthCount};
 use crate::{now, BankTransaction, RegisterFilter, Store, StoreResult, SYSTEM_TOKEN_ID};
@@ -38,6 +39,7 @@ pub(crate) const BANK_TRANSACTIONS_SQL: &str = "WITH q AS MATERIALIZED (
         LEFT JOIN bank_line_details sd ON sd.bank_transaction_id = t.id
         WHERE t.company_id = ?1 AND (?3 IS NULL OR t.id = ?3) AND (?5 IS NULL OR t.bank_account_id = ?5))
      SELECT q.*,
+        (SELECT w.amount_cents FROM line_taxes w WHERE w.bank_transaction_id = q.id AND w.role = 'taxes') AS collected_tax_cents,
         (SELECT e.memo FROM journal_entries e WHERE e.id = q.entry_id) AS entry_memo,
         CASE WHEN q.status = 'uncategorized' THEN (SELECT u.entry_id FROM bank_match_removals u WHERE u.bank_transaction_id = q.id ORDER BY u.id DESC LIMIT 1) END AS unlinked_entry_id,
         (SELECT NULLIF(ep.payee, '') FROM entry_payees ep WHERE ep.entry_id = q.entry_id ORDER BY ep.id DESC LIMIT 1) AS set_payee,
@@ -199,9 +201,13 @@ pub(crate) async fn store_rows(conn: &mut SqliteConnection, batch: &Batch<'_>, r
         .bind(row.raw.to_string())
         .bind(row.kind.map(|k| k.as_str()))
         .execute(&mut *conn)
-        .await?
-        .rows_affected();
-        new_count += inserted as i64;
+        .await?;
+        if inserted.rows_affected() == 1 {
+            new_count += 1;
+            if let Some(tax) = row.collected_tax_cents.filter(|t| *t != 0) {
+                note_tax(conn, inserted.last_insert_rowid(), tax, PlatformRole::Taxes).await?;
+            }
+        }
     }
     let duplicates = batch.row_count - new_count;
     sqlx::query("UPDATE import_batches SET new_count = ?1, duplicate_count = ?2 WHERE id = ?3").bind(new_count).bind(duplicates).bind(batch_id).execute(&mut *conn).await?;

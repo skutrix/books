@@ -79,7 +79,7 @@ impl FileConnector for StripeFiles {
         "Stripe balance export"
     }
     fn file_help(&self) -> &'static str {
-        "Export your balance activity from the Stripe Dashboard as CSV, with all columns. Each charge comes in as two lines: the sale and Stripe's fee."
+        "Export your balance activity from the Stripe Dashboard as CSV, with all columns. Each charge comes in as two lines: the sale and Stripe's fee. If you use Stripe Tax, the tax_collected column says how much of the sale is sales tax."
     }
     fn account_help(&self) -> &'static str {
         "Stripe holds your sales until it pays them out. This account holds that money in between, and is often called Stripe clearing or undeposited funds."

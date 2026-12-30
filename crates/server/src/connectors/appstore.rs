@@ -124,7 +124,7 @@ impl ApiConnector for AppStore {
         Ok(CredentialSummary { hint: format!("key {}, vendor {vendor}", field(credentials, KEY_ID)), warning: None })
     }
 
-    async fn check(&self, http: &reqwest::Client, credentials: &Credentials) -> StoreResult<()> {
+    async fn check(&self, http: &reqwest::Client, credentials: &Credentials, _reading: &Reading) -> StoreResult<()> {
         // Whether that month has a report does not matter, only that the key may ask.
         self.report(http, credentials, &month_label(month_number(chrono::Utc::now().date_naive()) - 2)).await.map(drop)
     }

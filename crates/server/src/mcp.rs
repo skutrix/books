@@ -30,6 +30,7 @@ Conventions
 - Money is integer cents. In journal lines a debit is positive and a credit is negative; every entry must sum to zero.
 - Bank transaction amounts are positive for money into the account and negative for money out.
 - Dates are YYYY-MM-DD.
+- A year in a report is the company's fiscal year, which ends with the month in fiscal_year_end_month (list_companies). 12 is a calendar year.
 
 How changes are made
 - Nothing is written to the ledger directly. A maker proposes a change with a rationale; a different session reviews it.
@@ -54,7 +55,7 @@ If you are a maker
 
 Money that moves between two imported accounts
 - Payment platforms (Stripe, Google Play, the Apple App Store) sell for the company, hold the money, keep a fee and pay out the rest. Each has a clearing account that says what it still owes, and lines of its own. list_platforms shows them with the accounts the owner chose.
-- On a platform that is set up, sales, fees and refunds are booked automatically to the owner's accounts, and so is a payout when the bank's words name the platform. What is left needs you: an adjustment, or a line whose kind has no account. Do not book its sales again from a deposit or a report. Tax a platform withheld from a sale to pay it itself ('Tax withheld by Stripe') is neither a fee nor the company's tax: it comes off sales.
+- On a platform that is set up, sales, fees and refunds are booked automatically to the owner's accounts, and so is a payout when the bank's words name the platform. What is left needs you: an adjustment, or a line whose kind has no account. Do not book its sales again from a deposit or a report. Tax a platform withheld from a sale to pay it itself ('Tax withheld by Stripe') is neither a fee nor the company's tax: it comes off sales. Sales tax the company collected is owed, not earned. When the owner has chosen an account for it, the tax in each sale and refund is booked there. A line with collected_tax_cents that is still uncategorized waits for that account: ask the owner to choose it under Platforms, and do not book the whole line as income.
 - On a platform that is not set up yet, a sale is income, its fee line is a processing fee expense, and a refund reduces income; suggest that the owner choose its accounts under Platforms.
 - A payout can appear twice: as money leaving the platform and as a deposit at the bank. Book it once, from the bank's line, against the platform's clearing account. A payout line on the platform's side is then linked to that entry automatically, or with match_bank_transaction. Never book a payout as income.
 - The same holds for any transfer between two imported accounts.
@@ -139,7 +140,7 @@ fn page_view_prop() -> Value {
 
 const TOOLS: &[ToolSpec] = &[
     ToolSpec { name: "get_guide", needs: Action::Read, description: "Read the bookkeeping conventions and the procedure for your role. Call this first in every session.", schema: || object(json!({}), &[]) },
-    ToolSpec { name: "list_companies", needs: Action::Read, description: "List companies with their entity type, tax basis, and period lock date.", schema: || object(json!({}), &[]) },
+    ToolSpec { name: "list_companies", needs: Action::Read, description: "List companies with their entity type, tax basis, the month their fiscal year ends in, and period lock date.", schema: || object(json!({}), &[]) },
     ToolSpec { name: "list_accounts", needs: Action::Read, description: "List the chart of accounts.", schema: || object(json!({ "company_id": company_prop() }), &[]) },
     ToolSpec { name: "list_bank_accounts", needs: Action::Read, description: "List the accounts whose lines are imported from files, with the ledger account each one posts to. 'feed' is 'bank' for a bank or card; any other feed is a payment platform (see list_platforms). 'connected' is true when sync_account can pull its new lines.", schema: || object(json!({ "company_id": company_prop() }), &[]) },
     ToolSpec {
@@ -484,7 +485,7 @@ const TOOLS: &[ToolSpec] = &[
     ToolSpec {
         name: "import_bank_csv",
         needs: Action::Propose,
-        description: "Import a CSV export into one of the accounts from list_bank_accounts: a bank or card export into a 'bank' account, a platform's report into that platform's account (Stripe balance history, Google Play earnings, App Store financial report). Rows already imported are skipped. Lines that are plainly already in the ledger are linked to their entry ('matched' in the result); rows matching an approved rule are posted, or wait for their document when they are expenses that lack one; the rest become uncategorized. A Stripe charge arrives as two lines, the gross sale and Stripe's fee, and a third for tax Stripe withheld where the file has a withheld_tax column.",
+        description: "Import a CSV export into one of the accounts from list_bank_accounts: a bank or card export into a 'bank' account, a platform's report into that platform's account (Stripe balance history, Google Play earnings, App Store financial report). Rows already imported are skipped. Lines that are plainly already in the ledger are linked to their entry ('matched' in the result); rows matching an approved rule are posted, or wait for their document when they are expenses that lack one; the rest become uncategorized. A Stripe charge arrives as two lines, the gross sale and Stripe's fee, and a third for tax Stripe withheld where the file has a withheld_tax column. A tax_collected column says how much of a sale or refund is sales tax the company collected; the line keeps its amount and that part is booked to the account chosen for it.",
         schema: || object(json!({
             "company_id": company_prop(),
             "bank_account_id": { "type": "integer" },
@@ -613,7 +614,7 @@ const TOOLS: &[ToolSpec] = &[
     ToolSpec {
         name: "profit_and_loss",
         needs: Action::Read,
-        description: "Income, expenses and net income for entries dated within a period. Amounts are in cents, shown as positive for normal income and expenses. Leave both dates out for all dates.",
+        description: "Income, expenses and net income for entries dated within a period. Amounts are in cents, shown as positive for normal income and expenses. Leave both dates out for all dates. For a year, use the company's fiscal year: list_companies gives the month it ends in as fiscal_year_end_month.",
         schema: || object(json!({
             "company_id": company_prop(),
             "from": { "type": "string", "description": "First day, YYYY-MM-DD." },
@@ -623,7 +624,7 @@ const TOOLS: &[ToolSpec] = &[
     ToolSpec {
         name: "balance_sheet",
         needs: Action::Read,
-        description: "Assets, liabilities and equity at the end of a day (today if omitted). Equity includes computed lines for earlier years' earnings and this year's net income. 'balanced' should always be true.",
+        description: "Assets, liabilities and equity at the end of a day (today if omitted). Equity includes computed lines for the earnings of earlier fiscal years and the net income of the fiscal year the day falls in. 'balanced' should always be true.",
         schema: || object(json!({ "company_id": company_prop(), "as_of": { "type": "string", "description": "YYYY-MM-DD" } }), &[]),
     },
     ToolSpec {

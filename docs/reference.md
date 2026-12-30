@@ -18,6 +18,14 @@ Everything is in one folder: `books.db` and `documents/`. Settings, under Books 
 - `Import/QuickBooks Online journal.csv`, in the columns its journal import asks for, split so that each file stays under its 1,000 rows. Accounts are matched by name and must exist there first. Other software can import the Journal sheet by matching columns; no format of its own is made for it.
 - `Files/<year>/<month>/<vendor>/`: every document that supports an entry or bank line in the span, or is dated in it.
 
+## Reports
+
+Profit and loss covers a span of dates. The balance sheet and trial balance are as of a day.
+
+- **Years follow the fiscal year.** Settings, under Company, has the month it ends in. The year and quarter to date and the last year on Reports, the figures for the year on Home, and the balance sheet all go by it (`crates/core/src/reports.rs`). Changing it changes how reports divide the books, and no entry.
+- **Earnings on the balance sheet are worked out, not posted.** Income and expense accounts are never closed. What they add up to before the fiscal year of the report's day is shown as retained earnings, and since then as net income.
+- **The accounting method does not change a report.** Reports show the entries as they were posted. The method says how entries are to be made.
+
 ## New versions
 
 The desktop app looks for newer versions of itself when it starts and once a day (`crates/server/src/updates.rs`). Settings, under Version, shows the result, and there the owner can look at once, turn the daily look off, and choose whether to be offered betas. Someone who installed a beta is offered them unless they turn that off.
@@ -171,7 +179,13 @@ To add a source: add a `Feed` variant, implement `FileConnector` and list it in 
 Stripe, Google Play and the App Store are neither banks nor vendors: each collects from customers, keeps a fee and pays the rest later. The Platforms page sets one up with accounts that exist or new ones: a clearing account (what the platform owes), sales, fees and, if wanted, refunds, taxes and differences.
 
 - Every line has a kind (sale, refund, fee, tax, payout, adjustment). Sales and fees are booked against the clearing account as they arrive, so income is the full price and the fee is an expense. A payout is booked once, from the deposit the bank shows; the platform's own payout line is then linked to it.
-- Where Stripe is the seller (Managed Payments), it withholds the sales tax and counts it in its fee. That part gets a line of its own, `withheld_tax`, and comes off sales, since it was never the company's money. Fees imported before this keep their amount; the next sync learns how much of each was tax (`withheld_taxes`) and puts one correction to the owner in Review.
+- Where Stripe is the seller (Managed Payments), it withholds the sales tax and counts it in its fee. That part gets a line of its own, `withheld_tax`, and comes off sales, since it was never the company's money. Fees imported before this keep their amount; the next sync learns how much of each was tax (`line_taxes`) and puts one correction to the owner in Review.
+- Sales tax the company collects through Stripe is owed to a state, so it is not income. It is split out once the owner chooses an account for it on the Platforms page: "Sales tax payable", or any liability with "sales tax" in its name, which invoices use too. Until then it counts as sales, and Stripe is not asked about it.
+  - The sale keeps Stripe's amount as one line. `line_taxes` says how much of it is tax, and its entry has that part on the tax account.
+  - A sync finds the tax on the invoice or the Checkout Session behind each payment, whether Stripe Tax or a rate the owner entered worked it out. For that the restricted key also needs Read access to Charges, Invoices, Checkout Sessions and Credit notes (`charge_read`, `invoice_read`, `checkout_session_read`, `credit_note_read`). Without it the sync stops and says so. From a file it is read from the `tax_collected` column, which Stripe fills in for Stripe Tax only.
+  - A payment that covers part of an invoice has that share of its tax. A refund gives back its share of the tax, so a full refund leaves none, unless a credit note says how much tax it returned.
+  - A payment with neither an invoice nor a Checkout Session has no tax that Stripe names, and is booked as sales in full. A dispute is an adjustment, left for someone to look at with the tax in it. Tax that Stripe withheld is never counted a second time.
+  - Lines imported before keep their amount and their entries. After the account is chosen, the next sync reads Stripe from the start date again and puts one correction to the owner in Review (more than one when there are many entries), dated as the sales were. Entries in locked periods, and ones somebody divided or booked elsewhere, are left as they are.
 - The clearing balance is what the platform still owes. What currency conversion leaves over can be written off by the owner.
 - Google Play is read from the monthly earnings reports in the Play Console's storage bucket, with a service account. Amounts must be in dollars.
 - The App Store is read from the monthly financial reports, with an App Store Connect key. Apple reports only what is left after its commission, so the sale and the fee are worked out from the rate the owner chose. Amounts in other currencies are converted at the day's published rate (frankfurter.dev, then a public currency list); only the currency and date are sent. Apple's own rate differs a little.

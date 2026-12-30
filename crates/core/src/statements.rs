@@ -149,6 +149,7 @@ impl StatementLine {
             external_id: self.reference.clone(),
             dedup_key,
             kind: None,
+            collected_tax_cents: None,
         }
     }
 }

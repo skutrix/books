@@ -88,10 +88,24 @@ const REFUNDS: RoleNeed = RoleNeed {
     optional: Some("Taken off sales"),
 };
 
+/// The one account for sales tax the company collected and owes, whatever it was collected through.
+pub const SALES_TAX: AccountNeed = need("Taxes collected", "Sales tax the platform pays to you and you pass on.", &[Liability], "Sales tax payable", 2300, &[&["sales tax"]]);
+
 const TAXES: RoleNeed = RoleNeed {
     role: PlatformRole::Taxes,
-    account: need("Taxes collected", "Sales tax the platform pays to you and you pass on.", &[Liability], "Sales tax payable", 2300, &[&["sales tax"]]),
+    account: SALES_TAX,
     optional: Some("Left for you to decide"),
+};
+
+/// Stripe's charges have the tax in them, so what tax there is has to be asked for.
+const STRIPE_TAXES: RoleNeed = RoleNeed {
+    role: PlatformRole::Taxes,
+    account: AccountNeed {
+        label: "Sales tax you collect",
+        help: "Keeps the sales tax in your charges out of income, because you owe it to a state. If Stripe is connected, its key also needs Read access to Charges, Invoices, Checkout Sessions and Credit notes.",
+        ..SALES_TAX
+    },
+    optional: Some("Not split out; the tax counts as sales"),
 };
 
 const DIFFERENCES: RoleNeed = RoleNeed {
@@ -110,6 +124,7 @@ pub static PLATFORMS: &[Platform] = &[
             role(PlatformRole::Sales, need("Sales", SALES_HELP, &[Income], "Sales - Stripe", 4000, &[&["stripe", "sales"]])),
             role(PlatformRole::Fees, need("Fees", FEES_HELP, &[Expense], "Payment Processing Fees", 5000, &[&["stripe", "fee"], &["processing", "fee"]])),
             REFUNDS,
+            STRIPE_TAXES,
             DIFFERENCES,
         ],
         options: &[],
