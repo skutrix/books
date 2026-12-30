@@ -149,17 +149,17 @@ fn invalid<T>(message: impl Into<String>) -> StoreResult<T> {
     Err(CoreError::Invalid(message.into()).into())
 }
 
-fn tidy(text: &str) -> String {
+pub(crate) fn tidy(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// The words of a name in capitals, without punctuation.
-fn words_of(text: &str) -> Vec<String> {
+pub(crate) fn words_of(text: &str) -> Vec<String> {
     text.to_uppercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(String::from).collect()
 }
 
 /// The words that tell a name apart: without the legal form at its end, so "Fastly, Inc." is "Fastly".
-fn key_of(name: &str) -> Vec<String> {
+pub(crate) fn key_of(name: &str) -> Vec<String> {
     const FORMS: &[&str] = &["INC", "LLC", "LTD", "LIMITED", "CORP", "CORPORATION", "CO", "COMPANY", "PBC", "GMBH", "OPCO", "PLC", "LP", "LLP", "SA", "BV", "L", "C"];
     let mut words = words_of(name);
     while words.len() > 1 && words.last().is_some_and(|w| FORMS.contains(&w.as_str())) {

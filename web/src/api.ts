@@ -105,19 +105,20 @@ export type ChatStatus = { state: 'none' | 'running' | 'ended'; cli: string | nu
 /** Something an assistant asks the owner in the app, and waits for. */
 export type Question = { id: number; question: string; detail: string | null; buttons: string[]; path: string | null; until: { kind: string } | null; by: string }
 
-/** Fetches a kept document's file. It is fetched with the session's token, which a plain link could not carry. */
-export async function fetchDocument(companyId: number, id: number): Promise<{ blob: Blob; filename: string }> {
+/** Fetches a file to show or save, with the session's token, which a plain link could not carry. `sent` is JSON the file is made from. */
+export async function fetchFile(path: string, sent?: string): Promise<{ blob: Blob; filename: string }> {
   const connection = getConnection()
   if (!connection) throw new ApiError(0, 'Not connected to the Skutrix Books backend.')
-  const response = await fetch(`${connection.apiBase}/api/companies/${companyId}/documents/${id}/file`, {
-    headers: { Authorization: `Bearer ${connection.token}` },
+  const response = await fetch(`${connection.apiBase}/api${path}`, {
+    method: sent === undefined ? 'GET' : 'POST',
+    headers: { Authorization: `Bearer ${connection.token}`, ...(sent !== undefined && { 'Content-Type': 'application/json' }) },
+    body: sent,
   })
   if (!response.ok) {
     const data = await response.json().catch(() => null)
-    throw new ApiError(response.status, data?.error ?? `Could not open the document (${response.status})`)
+    throw new ApiError(response.status, data?.error ?? `Could not open the file (${response.status})`)
   }
-  const filename = decodeURIComponent(response.headers.get('X-Document-Filename') ?? '') || `document-${id}`
-  return { blob: await response.blob(), filename }
+  return { blob: await response.blob(), filename: decodeURIComponent(response.headers.get('X-Document-Filename') ?? '') || 'document' }
 }
 
 /** Makes and fetches an export of the books. */
@@ -767,6 +768,180 @@ export type TokenInfo = {
 }
 
 export type IssuedToken = { id: number; token: string; role: string; label: string }
+
+export type Customer = {
+  id: number
+  name: string
+  names: string[]
+  email: string
+  phone: string
+  address: string
+  tax_id: string
+  terms_days: number | null
+  tax_exempt: boolean
+  note: string
+  is_active: boolean
+  invoices: number
+  invoiced_cents: number
+  owed_cents: number
+  /** What the customer paid beyond their invoices. */
+  credit_cents: number
+}
+
+export type Product = { id: number; name: string; description: string; unit_price_cents: number; account_id: number | null; tax_rate_id: number | null; is_active: boolean }
+
+/** `rate_ppm` is in parts per million: 88750 is 8.875%. */
+export type TaxRate = { id: number; name: string; rate_ppm: number; is_active: boolean }
+
+export type InvoiceSettings = {
+  name: string
+  address: string
+  contact: string
+  tax_id: string
+  logo_id: number | null
+  color: string
+  payment_instructions: string
+  footer: string
+  terms_days: number
+  prefix: string
+  first_number: number
+  receivable_account_id: number | null
+  sales_account_id: number | null
+  tax_account_id: number | null
+  credits_account_id: number | null
+}
+
+export type InvoiceAccountKey = 'receivable_account_id' | 'sales_account_id' | 'tax_account_id' | 'credits_account_id'
+
+export type InvoiceSetup = {
+  settings: InvoiceSettings
+  /** False until the owner has saved them once. */
+  saved: boolean
+  accounts: { key: InvoiceAccountKey; label: string; help: string; types: AccountType[]; account_id: number | null; new_name: string }[]
+  next_number: string
+  /** Whether an invoice has a number already, after which the first one stays. */
+  numbered: boolean
+}
+
+export type InvoiceState = 'draft' | 'unpaid' | 'part_paid' | 'paid' | 'credited' | 'void'
+
+export type Invoice = {
+  id: number
+  number: string | null
+  customer_id: number
+  customer: string
+  issue_date: string
+  due_date: string
+  reference: string
+  total_cents: number
+  paid_cents: number
+  credited_cents: number
+  owed_cents: number
+  state: InvoiceState
+  days_late: number
+}
+
+export type InvoiceList = { all_invoices: number; shown_invoices: number; months: MonthCount[]; invoices: Invoice[] }
+
+/** `quantity` is in thousandths: 1500 is one and a half. */
+export type InvoiceLine = {
+  id: number
+  product_id: number | null
+  description: string
+  quantity: number
+  unit_price_cents: number
+  amount_cents: number
+  account_id: number | null
+  tax_rate_id: number | null
+  tax_name: string | null
+  tax_ppm: number | null
+  credited_cents: number
+}
+
+export type InvoiceDraft = {
+  customer_id: number
+  issue_date: string
+  due_date: string | null
+  reference: string
+  note: string
+  lines: { product_id: number | null; description: string; quantity: number; unit_price_cents: number | null; account_id: number | null; tax_rate_id: number | null }[]
+}
+
+export type InvoicePayment = {
+  id: number
+  customer_id: number
+  kind: 'received' | 'credit' | 'refund'
+  date: string
+  amount_cents: number
+  note: string
+  entry_id: number
+  seq: number
+  from_bank: boolean
+  recorded_by: string
+  invoices: { invoice_id: number; number: string; amount_cents: number }[]
+}
+
+export type CreditNote = { id: number; number: string; issue_date: string; reason: string; total_cents: number; excess_cents: number; entry_id: number | null; voided_at: string | null; void_reason: string | null }
+
+/** Why a deposit and an invoice may belong together: the bank's words hold the number or the name, or only the amount is the same. */
+export type InvoiceHint = 'number' | 'name' | 'amount' | 'other'
+
+export type InvoicePageData = Invoice & {
+  note: string
+  net_cents: number
+  tax_cents: number
+  taxes: { name: string; rate_ppm: number; base_cents: number; tax_cents: number }[]
+  lines: InvoiceLine[]
+  basis: 'cash' | 'accrual' | null
+  entry_id: number | null
+  created_by: string
+  created_at: string
+  issued_by: string | null
+  issued_at: string | null
+  voided_by: string | null
+  voided_at: string | null
+  void_reason: string | null
+  payments: InvoicePayment[]
+  credit_notes: CreditNote[]
+  customer_credit_cents: number
+  /** The link it can be paid with, while it is owed. */
+  pay_link: { service: string; url: string; amount_cents: number; created_at: string } | null
+  /** Every time it was sent by email, newest first. */
+  emails: InvoiceEmail[]
+  /** Why no link could be made, right after issuing with one. */
+  pay_link_problem?: string
+  deposits: { bank_transaction_id: number; bank_account: string; posted_date: string; amount_cents: number; description: string; why: InvoiceHint }[]
+}
+
+export type InvoiceEmail = { sender: string; recipients: string; subject: string; body: string; sent_by: string; sent_at: string }
+
+/** An email about an invoice, before the owner changed anything in it. */
+export type InvoiceLetter = { to: string; subject: string; body: string; pay_line: string | null }
+
+/** From which mailbox invoices are sent, and the ones that could. */
+export type SendingSetup = {
+  sending: { mailbox_id: number; address: string; host: string; port: number } | null
+  mailboxes: { mailbox_id: number; address: string; host: string; port: number }[]
+}
+
+/** Whether customers can pay invoices through a payment service. `accounts` are those that such payments can arrive in. */
+export type PaySetup = {
+  connection: { bank_account_id: number; bank_account: string; credential_hint: string; connected_at: string } | null
+  accounts: { bank_account_id: number; name: string; api: ApiDescription }[]
+  services: string[]
+}
+
+export type CustomerPageData = { customer: Customer; invoices: Invoice[]; payments: InvoicePayment[] }
+
+type Aging = { not_due_cents: number; days_1_30_cents: number; days_31_60_cents: number; days_61_90_cents: number; over_90_cents: number }
+
+export type Owed = {
+  total_cents: number
+  overdue_cents: number
+  aging: Aging
+  customers: { customer_id: number; customer: string; owed_cents: number; overdue_cents: number; aging: Aging; credit_cents: number }[]
+  receivable: { account_id: number; account: string; ledger_cents: number; invoices_cents: number; difference_cents: number }[]
+}
 
 export function money(cents: number): string {
   const text = (Math.abs(cents) / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })

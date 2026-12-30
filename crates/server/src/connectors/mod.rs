@@ -34,6 +34,7 @@ use async_trait::async_trait;
 use chrono::NaiveDate;
 use serde::Serialize;
 
+use crate::paylinks::PayLinks;
 use crate::secrets::SecretStore;
 
 /// Connections that sync on their own are tried this often.
@@ -110,6 +111,10 @@ pub trait ApiConnector: Send + Sync {
     /// Fetches what is new since `cursor`, the value an earlier fetch returned.
     /// Re-reading some of what was fetched before is fine: lines already imported are skipped.
     async fn fetch(&self, http: &reqwest::Client, credentials: &Credentials, cursor: Option<&str>, reading: &Reading) -> StoreResult<Fetched>;
+    /// How the service takes payments for invoices, if it can.
+    fn pay_links(&self) -> Option<&dyn PayLinks> {
+        None
+    }
 }
 
 /// The connectors of the app as shipped.
@@ -156,8 +161,8 @@ pub struct SyncSummary {
 #[derive(Clone)]
 pub struct Connections {
     pub secrets: Arc<dyn SecretStore>,
-    connectors: Arc<Vec<Arc<dyn ApiConnector>>>,
-    http: reqwest::Client,
+    pub(crate) connectors: Arc<Vec<Arc<dyn ApiConnector>>>,
+    pub(crate) http: reqwest::Client,
 }
 
 pub(crate) fn http_client() -> reqwest::Client {
@@ -169,7 +174,7 @@ impl Connections {
         Connections { secrets, connectors: Arc::new(connectors), http: http_client() }
     }
 
-    fn connector(&self, feed: Feed) -> StoreResult<&dyn ApiConnector> {
+    pub(crate) fn connector(&self, feed: Feed) -> StoreResult<&dyn ApiConnector> {
         match self.connectors.iter().find(|c| c.feed() == feed) {
             Some(connector) => Ok(connector.as_ref()),
             None => Err(problem(format!("{} accounts cannot be connected to a service; import their files instead", file_connector(feed).label()))),

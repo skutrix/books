@@ -19,6 +19,11 @@ const pad = (n: number) => String(n).padStart(2, '0')
 export const isoDay = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
 export const today = () => isoDay(new Date())
 
+export function dayBefore(iso: string): string {
+  const [y, m, d] = iso.split('-').map(Number)
+  return isoDay(new Date(y, m - 1, d - 1))
+}
+
 /** "2026-12-18" as "Dec 18", with the year when it is not this one. */
 export function day(iso: string | null | undefined): string {
   if (!iso) return ''
@@ -45,3 +50,19 @@ export function when(iso: string | null | undefined): string {
 }
 
 export const fileSize = (bytes: number) => (bytes < 1024 * 1024 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`)
+
+/** Reads "1.5" as 1500 thousandths; null when it is not a quantity. */
+export function toQuantity(text: string): number | null {
+  const cleaned = text.replace(/[,\s]/g, '')
+  return /^\d+(\.\d{0,3})?$/.test(cleaned) ? Math.round(Number(cleaned) * 1000) : null
+}
+
+export const plainQuantity = (thousandths: number) => String(thousandths / 1000)
+
+/** Reads "8.875" or "8.875%" as 88750 parts per million; null when it is not a percentage. */
+export function toPpm(text: string): number | null {
+  const cleaned = text.replace(/[%\s]/g, '')
+  return /^\d+(\.\d{0,4})?$/.test(cleaned) ? Math.round(Number(cleaned) * 10_000) : null
+}
+
+export const percent = (ppm: number) => `${ppm / 10_000}%`

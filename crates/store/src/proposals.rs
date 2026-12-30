@@ -1,7 +1,7 @@
 //! The propose → review → post workflow. Nothing reaches the ledger or the
 //! rule set except by a proposal being approved here.
 
-use skutrix_books_core::ledger::{AccountDraft, BatchDraft, EntryDraft, LineDraft};
+use skutrix_books_core::ledger::{AccountDraft, BatchDraft, EntryDraft, LineDraft, SplitPart};
 use skutrix_books_core::policy::{allowed, ensure, ensure_can_review, rejection_outcome, Action, Proposer};
 use skutrix_books_core::question::{Choice, Question};
 use skutrix_books_core::rules::RuleDraft;
@@ -14,7 +14,7 @@ use crate::bank::apply_rules;
 use crate::documents::{link_document, EvidenceTarget, LINE_EVIDENCE};
 use crate::journal::{post_entry, post_entry_reversing};
 use crate::missing::{proposal_waits, waits_for_document};
-use crate::{not_found, now, Proposal, ProposalDetail, ProposalEvent, Store, StoreError, StoreResult};
+use crate::{not_found, now, EntryPage, Proposal, ProposalDetail, ProposalEvent, Store, StoreError, StoreResult};
 
 /// Proposals `p` as they are listed. What follows narrows them down.
 fn proposals_sql(narrow: &str) -> sqlx::AssertSqlSafe<String> {
@@ -65,7 +65,7 @@ async fn ensure_account(conn: &mut SqliteConnection, company_id: i64, account_id
 }
 
 /// Checks a payload against the current books before it is stored or applied.
-async fn validate_payload(
+pub(crate) async fn validate_payload(
     conn: &mut SqliteConnection,
     company_id: i64,
     kind: ProposalKind,
@@ -83,6 +83,7 @@ async fn validate_payload(
             if let Some(target) = reversal_target(payload) {
                 ensure_reversible(conn, company_id, target, &draft).await?;
             }
+            crate::payments::ensure_proposed(conn, company_id, payload, bank_transaction_id).await?;
             if let Some(document_id) = receipt_of(payload) {
                 ensure_receipt(conn, company_id, document_id, bank_transaction_id).await?;
             }
@@ -314,6 +315,7 @@ async fn change_category(conn: &mut SqliteConnection, p: &mut Loaded, account_id
     let slot = &mut p.payload["lines"][line]["account_id"];
     let Some(before) = slot.as_i64().filter(|before| *before != account_id) else { return Ok(None) };
     *slot = account_id.into();
+    crate::payments::forget_invoices(&mut p.payload);
     ensure_account(conn, p.company_id, account_id).await?;
     if category_line(conn, p.kind, &p.payload, p.bank_transaction_id).await?.is_none() {
         return bad("the category account cannot be the bank's own ledger account");
@@ -373,6 +375,7 @@ pub(crate) async fn ensure_reversible(conn: &mut SqliteConnection, company_id: i
     if reversed > 0 {
         return Err(StoreError::Conflict("this entry has already been reversed".into()));
     }
+    crate::invoices::ensure_not_of_invoice(conn, target).await?;
     let original: Vec<(i64, i64)> = sqlx::query_as("SELECT account_id, amount_cents FROM journal_lines WHERE entry_id = ?1 ORDER BY line_no")
         .bind(target)
         .fetch_all(&mut *conn)
@@ -382,6 +385,21 @@ pub(crate) async fn ensure_reversible(conn: &mut SqliteConnection, company_id: i
         return bad("a reversal must have the same lines as the entry it cancels, with every amount negated");
     }
     Ok(())
+}
+
+/// What an entry that the owner makes is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OwnEntryKind {
+    ByHand,
+    BankLine(i64),
+    Opening,
+}
+
+struct LineToBook {
+    date: NaiveDate,
+    amount_cents: i64,
+    description: String,
+    ledger_account_id: i64,
 }
 
 struct Loaded {
@@ -460,6 +478,26 @@ impl Store {
         self.propose(actor, company_id, ProposalKind::JournalEntry, payload, rationale, bank_transaction_id).await
     }
 
+    /// What an entry for a bank line is made from. Refused for a line the owner keeps out of the books.
+    async fn line_to_book(&self, company_id: i64, bank_transaction_id: i64) -> StoreResult<LineToBook> {
+        let row: Option<(i64, String, i64, String, i64)> = sqlx::query_as(
+            "SELECT t.company_id, t.posted_date, t.amount_cents, t.description, b.ledger_account_id
+             FROM bank_transactions t JOIN bank_accounts b ON b.id = t.bank_account_id WHERE t.id = ?1",
+        )
+        .bind(bank_transaction_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some((_, date, amount_cents, description, ledger_account_id)) = row.filter(|(owner, ..)| *owner == company_id) else {
+            return not_found(format!("bank transaction {bank_transaction_id}"));
+        };
+        let excluded: Option<i64> = sqlx::query_scalar("SELECT 1 FROM bank_exclusions WHERE bank_transaction_id = ?1").bind(bank_transaction_id).fetch_optional(&self.pool).await?;
+        if excluded.is_some() {
+            return bad("the owner has excluded this line from the books; it is not to be categorized");
+        }
+        let date = NaiveDate::parse_from_str(&date, "%Y-%m-%d").map_err(|e| CoreError::Invalid(format!("stored date: {e}")))?;
+        Ok(LineToBook { date, amount_cents, description, ledger_account_id })
+    }
+
     /// Proposes the two-line entry that books a bank transaction against `account_id`.
     pub async fn propose_categorization(
         &self,
@@ -470,29 +508,12 @@ impl Store {
         memo: Option<&str>,
         rationale: &str,
     ) -> StoreResult<ProposalDetail> {
-        let row: Option<(i64, String, i64, String, i64)> = sqlx::query_as(
-            "SELECT t.company_id, t.posted_date, t.amount_cents, t.description, b.ledger_account_id
-             FROM bank_transactions t JOIN bank_accounts b ON b.id = t.bank_account_id WHERE t.id = ?1",
-        )
-        .bind(bank_transaction_id)
-        .fetch_optional(&self.pool)
-        .await?;
-        let Some((owner, date, amount, description, ledger_account)) = row else {
-            return not_found(format!("bank transaction {bank_transaction_id}"));
-        };
-        if owner != company_id {
-            return not_found(format!("bank transaction {bank_transaction_id}"));
-        }
-        if account_id == ledger_account {
+        let line = self.line_to_book(company_id, bank_transaction_id).await?;
+        if account_id == line.ledger_account_id {
             return bad("the category account cannot be the bank's own ledger account");
         }
-        let excluded: Option<i64> = sqlx::query_scalar("SELECT 1 FROM bank_exclusions WHERE bank_transaction_id = ?1").bind(bank_transaction_id).fetch_optional(&self.pool).await?;
-        if excluded.is_some() {
-            return bad("the owner has excluded this line from the books; it is not to be categorized");
-        }
-        let date = NaiveDate::parse_from_str(&date, "%Y-%m-%d").map_err(|e| CoreError::Invalid(format!("stored date: {e}")))?;
-        let memo = memo.map(str::trim).filter(|m| !m.is_empty()).map(String::from).unwrap_or(description);
-        let draft = EntryDraft::for_bank_transaction(date, memo, ledger_account, account_id, amount);
+        let memo = memo.map(str::trim).filter(|m| !m.is_empty()).map(String::from).unwrap_or(line.description);
+        let draft = EntryDraft::for_bank_transaction(line.date, memo, line.ledger_account_id, account_id, line.amount_cents);
         self.propose_journal_entry(actor, company_id, &draft, rationale, Some(bank_transaction_id)).await
     }
 
@@ -586,6 +607,62 @@ impl Store {
         self.proposal(id).await
     }
 
+    /// Posts an entry the owner made.
+    pub async fn record_journal_entry(&self, actor: &Actor, company_id: i64, draft: &EntryDraft, reason: &str) -> StoreResult<EntryPage> {
+        self.record_own_entry(actor, company_id, draft, reason, OwnEntryKind::ByHand).await
+    }
+
+    /// Posts a bank line that the owner divided over several accounts.
+    pub async fn record_split(&self, actor: &Actor, company_id: i64, bank_transaction_id: i64, parts: &[SplitPart], memo: &str, reason: &str) -> StoreResult<EntryPage> {
+        ensure(actor, Action::Administer)?;
+        let line = self.line_to_book(company_id, bank_transaction_id).await?;
+        let memo = Some(memo.trim()).filter(|m| !m.is_empty()).map_or(line.description, String::from);
+        let draft = EntryDraft::for_split_transaction(line.date, memo, line.ledger_account_id, line.amount_cents, parts)?;
+        self.record_own_entry(actor, company_id, &draft, reason, OwnEntryKind::BankLine(bank_transaction_id)).await
+    }
+
+    /// The proposal that keeps the reason is written and approved in the same transaction, so an entry that
+    /// cannot be posted leaves nothing behind for someone to review.
+    pub(crate) async fn record_own_entry(&self, actor: &Actor, company_id: i64, draft: &EntryDraft, reason: &str, kind: OwnEntryKind) -> StoreResult<EntryPage> {
+        ensure(actor, Action::Administer)?;
+        let reason = reason.trim();
+        if reason.is_empty() {
+            return bad("say why this entry is needed; the reason is kept with it");
+        }
+        let bank_transaction_id = if let OwnEntryKind::BankLine(id) = kind { Some(id) } else { None };
+        let mut payload = serde_json::to_value(draft).expect("draft serializes");
+        if kind == OwnEntryKind::Opening {
+            payload[crate::opening::MARK] = true.into();
+        }
+        let entry_id = {
+            let _guard = self.write.lock().await;
+            // Read under the lock, so that the period cannot be closed in between.
+            if let Some(through) = self.company(company_id).await?.locked_through {
+                if draft.entry_date.format("%Y-%m-%d").to_string() <= through {
+                    let instead = match kind {
+                        OwnEntryKind::ByHand => "; choose a later date",
+                        OwnEntryKind::BankLine(_) => "; this bank line is from a closed period",
+                        OwnEntryKind::Opening => "; opening balances have to be set before a period is locked",
+                    };
+                    return bad(format!("the books are locked through {through}, so nothing can be posted on {}{instead}", draft.entry_date));
+                }
+            }
+            let mut tx = self.begin_write().await?;
+            if kind == OwnEntryKind::Opening {
+                crate::opening::ensure_can_open(&mut tx, company_id, draft.entry_date).await?;
+            }
+            validate_payload(&mut tx, company_id, ProposalKind::JournalEntry, &payload, bank_transaction_id).await?;
+            let id = insert_proposal(&mut tx, company_id, ProposalKind::JournalEntry, &payload, reason, bank_transaction_id, None, actor.token_id).await?;
+            let entry_id = post_entry(&mut tx, company_id, draft, Some(id), bank_transaction_id, actor.token_id).await?;
+            mark_posted(&mut tx, id, actor.token_id, "Entered and approved by the owner", Some(entry_id), None).await?;
+            // The new entry may be the other side of a line already imported.
+            crate::reconcile::auto_match_company(&mut tx, company_id).await?;
+            tx.commit().await?;
+            entry_id
+        };
+        self.entry_page(company_id, entry_id).await
+    }
+
     /// Approves a proposal and applies it in the same transaction.
     pub async fn approve_proposal(&self, actor: &Actor, id: i64, note: &str) -> StoreResult<ProposalDetail> {
         self.approve(actor, id, note, None).await
@@ -620,8 +697,9 @@ impl Store {
                 ProposalKind::JournalEntry => {
                     let reverses = reversal_target(&p.payload);
                     let receipt = receipt_of(&p.payload);
-                    let draft: EntryDraft = serde_json::from_value(p.payload).map_err(|e| CoreError::Invalid(e.to_string()))?;
+                    let draft: EntryDraft = serde_json::from_value(p.payload.clone()).map_err(|e| CoreError::Invalid(e.to_string()))?;
                     let entry_id = post_entry_reversing(&mut tx, p.company_id, &draft, Some(id), p.bank_transaction_id, reverses, actor.token_id).await?;
+                    crate::payments::record_proposed(&mut tx, p.company_id, &p.payload, p.bank_transaction_id, entry_id, actor.token_id).await?;
                     mark_posted(&mut tx, id, actor.token_id, note, Some(entry_id), None).await?;
                     if let Some(document_id) = receipt {
                         link_document(&mut tx, p.proposer.token_id, document_id, EvidenceTarget::Entry(entry_id), "The document this entry was proposed from.").await?;

@@ -13,6 +13,7 @@ import {
   LoaderCircle,
   Lock,
   MessageSquareText,
+  ReceiptText,
   Settings as Gear,
   X,
   type LucideIcon,
@@ -28,7 +29,13 @@ import { DocumentPage } from './pages/DocumentPage'
 import { Documents } from './pages/Documents'
 import { EntryPage } from './pages/EntryPage'
 import { Home } from './pages/Home'
+import { InvoiceEditor } from './pages/InvoiceEditor'
+import { InvoicePage } from './pages/InvoicePage'
+import { CustomerPage, Invoices } from './pages/Invoices'
+import { InvoiceSettingsPage } from './pages/InvoiceSettings'
 import { Journal } from './pages/Journal'
+import { NewEntry } from './pages/NewEntry'
+import { OpeningBalances } from './pages/OpeningBalances'
 import { Platforms } from './pages/Platforms'
 import { Reports } from './pages/Reports'
 import { Review } from './pages/Review'
@@ -36,6 +43,7 @@ import { Settings } from './pages/Settings'
 import { Setup } from './pages/Setup'
 import { Vendors, VendorPage } from './pages/Vendors'
 import { ChatPane } from './chat'
+import { useInvoices } from './invoicing'
 import { useLive } from './live'
 import { Questions } from './questions'
 import { go, isReturning, usePath } from './router'
@@ -51,6 +59,7 @@ const NAV: { id: string; label: string; icon: LucideIcon }[][] = [
   [
     { id: 'bank', label: 'Transactions', icon: ArrowLeftRight },
     { id: 'platforms', label: 'Platforms', icon: ShoppingBag },
+    { id: 'invoices', label: 'Invoices', icon: ReceiptText },
     { id: 'vendors', label: 'Vendors', icon: Store },
     { id: 'documents', label: 'Documents', icon: FileText },
   ],
@@ -116,10 +125,12 @@ function useWaiting(company: Company): Record<string, { count: number; more?: bo
   // Only the newest are asked for.
   const more = (uncategorized.data ?? []).length >= 1000
   const documents = missing.data?.count ?? 0
+  const late = (useInvoices(company).data ?? []).filter((i) => i.days_late > 0).length
   return {
     review: { count: review, label: `${review} need your decision`, urgent: true },
     bank: { count: bank, more, label: `${more ? 'More than ' : ''}${count(bank, 'transaction')} without a category` },
     platforms: { count: platforms, label: `${count(platforms, 'line')} for you to decide` },
+    invoices: { count: late, label: `${count(late, 'invoice is', 'invoices are')} late` },
     documents: { count: documents, label: `${count(documents, 'payment')} waiting for a document` },
   }
 }
@@ -210,7 +221,7 @@ function Sidebar({ company, path, chatOpen, toggleChat }: { company: Company; pa
 }
 
 function Page({ company, path }: { company: Company; path: string }) {
-  const [section, a, b] = path.split('/')
+  const [section, a, b, c] = path.split('/')
   const id = Number(a)
   switch (section) {
     case 'review':
@@ -219,13 +230,20 @@ function Page({ company, path }: { company: Company; path: string }) {
       return <Bank company={company} selected={id || null} view={b} />
     case 'platforms':
       return <Platforms company={company} />
+    case 'invoices':
+      if (id) return b === 'edit' ? <InvoiceEditor key={path} company={company} id={id} /> : <InvoicePage key={id} company={company} id={id} />
+      if (a === 'new') return <InvoiceEditor key={path} company={company} copy={b === 'copy' ? Number(c) : undefined} customer={b === 'customer' ? Number(c) : undefined} />
+      if (a === 'customers' && Number(b)) return <CustomerPage key={b} company={company} id={Number(b)} />
+      return a === 'settings' ? <InvoiceSettingsPage company={company} part={b} /> : <Invoices company={company} view={a} />
     case 'vendors':
       return id ? <VendorPage key={id} company={company} id={id} /> : <Vendors company={company} />
     case 'documents':
       return id ? <DocumentPage key={id} company={company} id={id} /> : <Documents company={company} view={a} />
     case 'accounts':
+      if (a === 'opening') return <OpeningBalances company={company} />
       return id ? <AccountPage key={id} company={company} id={id} /> : <Accounts company={company} />
     case 'journal':
+      if (a === 'new') return <NewEntry company={company} />
       return id ? <EntryPage key={id} company={company} entryId={id} /> : <Journal company={company} />
     case 'reports':
       return <Reports company={company} view={a} />

@@ -37,7 +37,8 @@ pub struct Position {
 /// A connection's account name, the balance it reported, the balance the books expected, and its last error.
 type ConnectionState = (String, Option<i64>, Option<i64>, Option<String>, String);
 
-fn dollars(cents: i64) -> String {
+/// "$1,234.50", as the owner reads it.
+pub fn dollars(cents: i64) -> String {
     let whole = (cents.abs() / 100).to_string();
     let mut grouped = String::new();
     for (i, c) in whole.chars().enumerate() {
@@ -118,6 +119,16 @@ impl Store {
                 ),
                 page: if uncategorized > 0 { "bank" } else { "review" }.into(),
             });
+        }
+        let opening = self.opening_state(company_id).await?;
+        if let (Some(date), Some(first)) = (opening.entry_date, opening.first_activity) {
+            if first <= date {
+                problems.push(PositionProblem {
+                    kind: "opening".into(),
+                    text: format!("The opening balances of {date} may count twice: the books now have entries or bank lines from {first} on. Move the balances back or remove them."),
+                    page: "accounts/opening".into(),
+                });
+            }
         }
         let to_decide: i64 = self.platform_lines_to_decide(company_id, None).await?;
         if to_decide > 0 {

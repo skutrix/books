@@ -48,7 +48,7 @@ pub struct Folder {
     pub port: u16,
     pub shell: Option<Arc<dyn Shell>>,
     pub backup: Backup,
-    /// Where the last export went, to show it.
+    /// Where the last export or saved invoice went, to show it.
     pub last_export: Arc<std::sync::Mutex<Option<PathBuf>>>,
 }
 

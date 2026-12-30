@@ -362,11 +362,12 @@ fn name_of(actor: &Actor) -> String {
 }
 
 /// The pages an assistant can open.
-pub const PAGES: [&str; 11] = ["home", "review", "transactions", "platforms", "vendors", "documents", "missing_documents", "accounts", "journal", "reports", "assistants"];
+pub const PAGES: [&str; 14] = ["home", "review", "transactions", "platforms", "invoices", "customers", "products", "vendors", "documents", "missing_documents", "accounts", "journal", "reports", "assistants"];
 
 /// The app's address for a page or one record on it.
 pub fn path_of(page: &str, id: Option<i64>, view: Option<&str>) -> StoreResult<String> {
     let views: &[&str] = match page {
+        "invoices" => &["owed"],
         "transactions" => &["review", "posted", "excluded", "reconcile"],
         "reports" => &["profit-and-loss", "balance-sheet", "trial-balance"],
         "assistants" => &["jobs", "providers", "connections", "rules"],
@@ -379,18 +380,23 @@ pub fn path_of(page: &str, id: Option<i64>, view: Option<&str>) -> StoreResult<S
     }
     let section = match page {
         "transactions" => "bank",
+        "customers" => "invoices/customers",
+        "products" => "invoices/products",
         "missing_documents" => return Ok("/documents/missing".into()),
         p if PAGES.contains(&p) => p,
         _ => return invalid(format!("page must be one of: {}", PAGES.join(", "))),
     };
     let mut path = format!("/{section}");
     if let Some(id) = id {
-        if matches!(page, "home" | "platforms" | "reports" | "assistants") {
+        if matches!(page, "home" | "platforms" | "products" | "reports" | "assistants") {
             return invalid(format!("the page {page:?} takes no id"));
         }
         path.push_str(&format!("/{id}"));
     } else if page == "transactions" && view.is_some() {
         return invalid("give the bank account's id to open a view of its transactions");
+    }
+    if page == "invoices" && id.is_some() && view.is_some() {
+        return invalid("give either an invoice's id or a view of all invoices");
     }
     if let Some(view) = view {
         path.push_str(&format!("/{view}"));
@@ -400,7 +406,11 @@ pub fn path_of(page: &str, id: Option<i64>, view: Option<&str>) -> StoreResult<S
 
 /// The same the other way round, so that what the owner has open is named as the tools name it.
 fn describe(view: &View) -> Value {
-    let parts: Vec<&str> = view.path.trim_matches('/').split('/').collect();
+    let mut parts: Vec<&str> = view.path.trim_matches('/').split('/').collect();
+    // Customers and products have pages of their own under the invoices.
+    if parts[0] == "invoices" && matches!(parts.get(1), Some(&"customers" | &"products")) {
+        parts.remove(0);
+    }
     let id = parts.get(1).and_then(|p| p.parse::<i64>().ok());
     let page = match parts[0] {
         "bank" => "transactions",
@@ -414,6 +424,8 @@ fn describe(view: &View) -> Value {
         "documents" => Some("document_id"),
         "accounts" => Some("account_id"),
         "vendors" => Some("vendor_id"),
+        "invoices" => Some("invoice_id"),
+        "customers" => Some("customer_id"),
         "review" => Some("proposal_id"),
         _ => None,
     });
@@ -439,10 +451,15 @@ mod tests {
         assert_eq!(round("reports", None, Some("balance-sheet")), json!({ "page": "reports", "title": "T", "view": "balance-sheet" }));
         assert_eq!(round("missing_documents", None, None), json!({ "page": "missing_documents", "title": "T" }));
         assert_eq!(round("home", None, None)["page"], "home");
+        assert_eq!(path_of("customers", Some(3), None).unwrap(), "/invoices/customers/3");
+        assert_eq!(round("customers", Some(3), None), json!({ "page": "customers", "title": "T", "customer_id": 3 }));
+        assert_eq!(round("products", None, None), json!({ "page": "products", "title": "T" }));
+        assert_eq!(round("invoices", Some(4), None), json!({ "page": "invoices", "title": "T", "invoice_id": 4 }));
+        assert_eq!(round("invoices", None, Some("owed")), json!({ "page": "invoices", "title": "T", "view": "owed" }));
         for page in PAGES {
             assert!(path_of(page, None, None).is_ok(), "{page}");
         }
-        for (page, id, view) in [("settings", None, None), ("../x", None, None), ("home", Some(1), None), ("journal", None, Some("x")), ("transactions", None, Some("posted"))] {
+        for (page, id, view) in [("settings", None, None), ("../x", None, None), ("home", Some(1), None), ("products", Some(1), None), ("invoices", Some(1), Some("owed")), ("journal", None, Some("x")), ("transactions", None, Some("posted"))] {
             assert!(path_of(page, id, view).is_err(), "{page} {id:?} {view:?}");
         }
     }

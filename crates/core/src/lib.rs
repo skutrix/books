@@ -6,6 +6,7 @@ pub mod bankcsv;
 pub mod bankname;
 pub mod claims;
 pub mod coa;
+pub mod invoices;
 pub mod jobs;
 pub mod ledger;
 pub mod money;

@@ -56,7 +56,7 @@ An agent adds a file by name from `<data dir>/inbox/`, or sends its content. The
 
 Most vendors send invoices and receipts by email. In Settings, under Connections, the owner connects a mailbox (IMAP, with an app password) and the app collects what is there.
 
-- The mailbox is opened read-only (`EXAMINE`, `BODY.PEEK`): nothing is marked read, moved, deleted or sent.
+- The mailbox is opened read-only (`EXAMINE`, `BODY.PEEK`): nothing is marked read, moved, deleted or sent. Sending invoices is a separate choice (see Invoices).
 - Only messages that a search for attachments or billing words finds are fetched. Attachments (PDF, Word, photographed receipts) and, where a message has none, the message text itself are read by the same rules as any file; only what reads as a financial document is kept, and nothing else leaves a trace in the books.
 - What is kept goes through the usual intake: duplicates are skipped, and each document is attached to its payment where the rules can tell.
 - The password is kept in the operating system's secret store, never in the books, and is sent only to the mail server. Connecting and disconnecting are the owner's; agents can only ask for a check (`check_mailboxes`) and see the documents kept, not the mail.
@@ -133,6 +133,24 @@ However it was read, a statement is then placed in the books the same way:
 - Lines already imported gain `details`; lines the books lack are imported. A later export of the same period adds nothing twice. An amount that contradicts the books stops everything.
 - When the books agree with the closing balance, the reconciliation is recorded; otherwise the result says why not.
 
+## Entries made by hand
+
+The owner can write an entry on the Journal page, with "New entry", for what no bank line shows: two or more lines, each a debit or a credit to one account, that come to the same total on both sides. It posts at once and needs a reason, which is kept with it as a proposal that the owner made and approved. An entry that does not balance, uses an inactive account or is dated in a locked period is refused, and nothing of it is kept.
+
+If an imported bank line of the same amount and about the same date is still open, and nothing else fits, the entry is linked to it as usual, so it is not booked twice. Assistants cannot post entries this way. They propose them (`propose_journal_entry`), and another session reviews them.
+
+A payment that was for several things is divided under Transactions, with "Split": each part gets an account and an amount, and the parts must add up to the payment. What was taken off, such as a fee kept back from a deposit, gets a minus. It is one entry, dated as the bank line, posted and refused by the same rules.
+
+## Opening balances
+
+Books that take over from other software, or from none, start with what each account stood at. The owner enters that once on the Accounts page, under "Opening balances": the day, an amount for each account as it is usually shown, and where the figures come from. It becomes one entry.
+
+- When the amounts do not balance, the page says by how much. The difference is booked only when the owner names the equity account it belongs to.
+- The day has to be before every other entry and bank line in the books, since the balances of a day include what happened until then. Income and expenses are entered only when the books take over partway through a year.
+- Older history can still be brought in afterwards. If it reaches back to the day of the balances or before, both count, and Home and the page say so until the owner moves the balances to the day before the history starts, or removes them because the history is complete.
+- Reconciling counts these balances as money the bank had on that day, so an account can be reconciled from its first imported statement on. This holds only for opening balances set on this page: an entry that an assistant proposed for the purpose does not count as one.
+- Later the same page corrects the balances or their day. It is a correction like any other: the entry is reversed and a new one posted in its place, with the reason. "Remove" reverses it. Once their day is in a locked period, the balances stay as they are, and an adjusting entry on a later day puts them right.
+
 ## Reconciling to statements
 
 Every statement that has been read is tracked and compared with the books again whenever they are looked at (`list_statement_reconciliations`, the Reconcile tab under Transactions, and "Statements that do not reconcile" on the Review page). The comparison is made by fixed rules:
@@ -179,6 +197,24 @@ To add a platform: add its source as above, then describe it in `PLATFORMS` (`cr
 The Vendors page lists who the company buys from. An entry belongs to a vendor through its payee or, when none is named, the bank's words, compared with the names the vendor goes by. A vendor can have a page where its invoices are, with a note on getting them, which the browser fetch uses. Only the owner sets those.
 
 A vendor with a supported service can be connected so its invoices arrive on their own, daily or on request, by the same route as any document. Microsoft is the first (`crates/server/src/vendorfeeds/microsoft.rs`): an app registration with read access to billing. To add one, implement `DocumentConnector` and list it in `vendorfeeds::standard`.
+
+## Invoices
+
+The Invoices page holds customers, products with prices, sales tax rates, and the invoices the company sends. The rules are in `crates/core/src/invoices.rs`.
+
+- **Draft, then issued.** The owner or an assistant writes a draft, which changes nothing in the books. Only the owner issues it. It then gets the next number, without gaps, and never changes: a mistake is fixed by voiding it or with a credit note, and both keep their numbers.
+- **Assistants** can add and change customers, products and prices, write drafts, and open these pages in the app. Tax rates, the invoice settings, issuing, voiding, credit notes and recorded payments are the owner's. A customer's tax number is not shown to them.
+- **The PDF** is drawn by the app (`crates/server/src/invoicepdf.rs`) with the logo, address, color, payment instructions and small print of the invoice settings, and saved with "Save as PDF". It is kept when the invoice is issued, so every later copy is the same file. Only a payment link that is added later gives the invoice a second PDF, the same but with the link; the first stays on record. The font covers Latin, Greek and Cyrillic; an invoice with other letters is not issued, and the message names the character.
+- **When it counts as income** follows the company's tax basis at the time it is issued. On the cash basis nothing is booked until it is paid; then the payment is divided over the lines' income accounts and sales tax. On the accrual basis it is booked on its date against "Accounts Receivable", and a payment settles that. Sales tax is a liability either way, never income.
+- **Sales tax** is added up for each rate over the whole invoice and rounded once. The owner enters the rates. The app does not know which rate applies where.
+- **Payments.** A deposit whose bank text holds an invoice's number, or its customer's name, pays that invoice by itself when the amount is exactly what is owed and no other invoice fits. A deposit that names a customer or an invoice but does not fit is left for someone to look at, and no rule books it. The same amount alone is never enough: the invoice shows such a deposit, the bank line has "Pays an invoice", and an assistant can propose it. Checks and cash are entered on the invoice, and the bank's line is linked when it comes.
+- **Too much paid** becomes the customer's credit, a liability. It can pay another invoice or go back to the customer.
+- **Credit notes** take something off, line by line, with the tax that belongs to it. What was already paid for it becomes the customer's credit.
+- **Correcting a payment** moves it to other invoices or to another account. One that is not from the bank can be taken off. The entries an invoice rests on cannot be reversed in the journal, because the two would no longer agree.
+- **Owed to you** lists what each customer owes by how late it is and, on the accrual basis, says when the ledger's account differs from the unpaid invoices.
+- **Pay with Stripe** is off until the owner turns it on in the invoice settings, with a second restricted key that can only write Payment Links. The owner then chooses for each invoice whether to add a link, when issuing it or later. The link can be clicked on the PDF. Stripe gets the invoice's number, the company's name and the amount, never the customer. A link takes one payment of what is owed, and is closed when the invoice is paid another way, credited or voided. The payment comes in with the Stripe account's other lines (`crates/server/src/paylinks.rs`) and pays the invoice when it holds the number and the exact amount, so it is not counted as a sale as well. A line that names such an invoice and does not fit, a refund among them, waits for the owner.
+- **Sending by email** is off until the owner turns it on in the invoice settings, for a mailbox that is connected already. The invoice goes over SMTP, always encrypted, with its PDF attached. When the invoice has a payment link, the text offers to pay with it; when it has none, the panel says so and can add one. The owner reads and can change each email before pressing Send; assistants cannot send. The app writes a reminder instead once an invoice that was sent is late. What was sent, to whom and when stays with the invoice. If the mail server gives no answer, the message says to look in the sent mail first (`crates/server/src/mailsend.rs`).
+- The company's own invoice PDFs are turned away as documents, so they are not taken for bills.
 
 ## Agent jobs
 
@@ -237,3 +273,12 @@ The Claude desktop app, Cowork included, starts local MCP servers instead of cal
 | interactive | Read, import, propose, revise, withdraw (no approvals) |
 
 Every agent should call `get_guide` first; it returns the conventions and the procedure for its role.
+
+## History from other software
+
+An assistant with a browser can copy the entries of past years from other accounting software. [Move from other software](https://skutrix.github.io/books/move/) has the steps and the prompt, with QuickBooks Online as the example.
+
+- Entries come in with `propose_journal_batch`: up to 1,000 in a batch, reviewed and posted together, all or none. No documents are asked for.
+- The same batch sent twice is not noticed and would be posted twice. The sender has to look first, in `list_proposals` for the batch's source and in `account_register` for the period.
+- `list_journal` returns the entries posted last, at most 1,000, and takes no dates. `account_register` does.
+- Bank lines that are already imported are not linked when a batch is posted. That happens at the next import, or with `match_bank_transaction`.

@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use skutrix_books_core::bankcsv::CsvOptions;
-use skutrix_books_core::ledger::{AccountDraft, EntryDraft};
+use skutrix_books_core::ledger::{AccountDraft, EntryDraft, SplitPart};
 use skutrix_books_core::rules::RuleDraft;
 use skutrix_books_core::{AccountSubtype, Actor, CoreError, EntityType, Feed, ProposalStatus, Role, TaxBasis};
 use skutrix_books_store::{JobSettingPatch, LedgerAccount, PlatformSetup, Store, StoreError, TokenRequest, VendorDraft};
@@ -22,7 +22,7 @@ use crate::updates::Updates;
 
 pub type App = Arc<Store>;
 
-pub struct ApiError(StoreError);
+pub struct ApiError(pub(crate) StoreError);
 
 impl From<StoreError> for ApiError {
     fn from(err: StoreError) -> Self {
@@ -58,7 +58,7 @@ impl IntoResponse for ApiError {
 
 pub(crate) type ApiResult<T> = Result<Json<T>, ApiError>;
 
-fn invalid(msg: impl Into<String>) -> ApiError {
+pub(crate) fn invalid(msg: impl Into<String>) -> ApiError {
     ApiError(StoreError::Core(CoreError::Invalid(msg.into())))
 }
 
@@ -85,6 +85,7 @@ pub fn router() -> Router<App> {
         .route("/companies", get(list_companies).post(create_company))
         .route("/companies/{company}/settings", post(update_company))
         .route("/companies/{company}/accounts", get(list_accounts).post(create_account))
+        .route("/companies/{company}/opening-balances", get(opening_state).post(record_opening))
         .route("/accounts/{id}", post(update_account))
         .route("/companies/{company}/accounts/{id}/register", get(account_register))
         .route("/companies/{company}/position", get(position))
@@ -99,6 +100,7 @@ pub fn router() -> Router<App> {
         .route("/companies/{company}/bank-transactions/{id}/match-candidates", get(match_candidates))
         .route("/companies/{company}/bank-transactions/{id}/match", post(match_line))
         .route("/companies/{company}/bank-transactions/{id}/unmatch", post(unmatch_line))
+        .route("/companies/{company}/bank-transactions/{id}/split", post(split_line))
         .route("/companies/{company}/bank-transactions/{id}/exclude", post(exclude_line))
         .route("/companies/{company}/bank-transactions/{id}/restore", post(restore_line))
         .route("/companies/{company}/bank-accounts/{bank}/lines", get(bank_lines))
@@ -159,7 +161,7 @@ pub fn router() -> Router<App> {
         .route("/companies/{company}/bank-accounts/{bank}/connection/auto-sync", post(connection_auto_sync))
         .route("/companies/{company}/rules", get(list_rules))
         .route("/companies/{company}/proposals", get(list_proposals).post(create_proposal))
-        .route("/companies/{company}/journal", get(list_journal))
+        .route("/companies/{company}/journal", get(list_journal).post(record_entry))
         .route("/companies/{company}/trial-balance", get(trial_balance))
         .route("/companies/{company}/verify", get(verify))
         .route("/companies/{company}/lock", post(lock_period))
@@ -406,7 +408,7 @@ async fn act_on_proposal(
 }
 
 #[derive(Deserialize)]
-struct RegisterQuery {
+pub(crate) struct RegisterQuery {
     from: Option<NaiveDate>,
     to: Option<NaiveDate>,
     text: Option<String>,
@@ -418,7 +420,7 @@ struct RegisterQuery {
 }
 
 impl RegisterQuery {
-    fn filter(self) -> (skutrix_books_store::RegisterFilter, i64) {
+    pub(crate) fn filter(self) -> (skutrix_books_store::RegisterFilter, i64) {
         let limit = self.limit.unwrap_or(500).clamp(1, 5000);
         let filter = skutrix_books_store::RegisterFilter {
             from: self.from,
@@ -482,14 +484,34 @@ async fn set_entry_payee(State(store): State<App>, Extension(actor): Extension<A
     ok(store.set_entry_payee(&actor, company, id, &body.payee).await?)
 }
 
+/// An entry the owner makes or corrects, and why.
 #[derive(Deserialize)]
-struct Correction {
+struct OwnEntry {
     #[serde(flatten)]
-    entry: skutrix_books_core::ledger::EntryDraft,
+    entry: EntryDraft,
     reason: String,
 }
 
-async fn correct_entry(State(store): State<App>, Extension(actor): Extension<Actor>, Path((company, id)): Path<(i64, i64)>, Json(body): Json<Correction>) -> ApiResult<Value> {
+async fn record_entry(State(store): State<App>, Extension(actor): Extension<Actor>, Path(company): Path<i64>, Json(body): Json<OwnEntry>) -> ApiResult<Value> {
+    ok(store.record_journal_entry(&actor, company, &body.entry, &body.reason).await?)
+}
+
+async fn opening_state(State(store): State<App>, Path(company): Path<i64>) -> ApiResult<Value> {
+    ok(store.opening_state(company).await?)
+}
+
+#[derive(Deserialize)]
+struct Opening {
+    #[serde(flatten)]
+    opening: skutrix_books_store::OpeningBalances,
+    reason: String,
+}
+
+async fn record_opening(State(store): State<App>, Extension(actor): Extension<Actor>, Path(company): Path<i64>, Json(body): Json<Opening>) -> ApiResult<Value> {
+    ok(store.record_opening_balances(&actor, company, &body.opening, &body.reason).await?)
+}
+
+async fn correct_entry(State(store): State<App>, Extension(actor): Extension<Actor>, Path((company, id)): Path<(i64, i64)>, Json(body): Json<OwnEntry>) -> ApiResult<Value> {
     ok(store.correct_entry(&actor, company, id, &body.entry, &body.reason).await?)
 }
 
@@ -638,6 +660,18 @@ async fn match_line(
     Json(body): Json<MatchBody>,
 ) -> ApiResult<Value> {
     ok(store.match_bank_transaction(&actor, company, id, body.entry_id, &body.note).await?)
+}
+
+#[derive(Deserialize)]
+struct Split {
+    parts: Vec<SplitPart>,
+    #[serde(default)]
+    memo: String,
+    reason: String,
+}
+
+async fn split_line(State(store): State<App>, Extension(actor): Extension<Actor>, Path((company, id)): Path<(i64, i64)>, Json(body): Json<Split>) -> ApiResult<Value> {
+    ok(store.record_split(&actor, company, id, &body.parts, &body.memo, &body.reason).await?)
 }
 
 #[derive(Deserialize)]
@@ -844,23 +878,28 @@ async fn get_document(State(store): State<App>, Path((company, id)): Path<(i64, 
 }
 
 async fn document_file(State(store): State<App>, Path((company, id)): Path<(i64, i64)>) -> Result<Response, ApiError> {
-    use axum::http::header;
     let (document, bytes) = store.document_file(company, id).await?;
+    Ok(file_answer(&document.filename, document.media_type, "private, max-age=3600", bytes))
+}
+
+/// A kept file, for the UI to show or save.
+pub(crate) fn file_answer(filename: &str, media_type: String, cache: &str, bytes: Vec<u8>) -> Response {
+    use axum::http::header;
     // Shown by the browser only as what it was recognized to be, never as a page that could run scripts.
     // The name is percent-encoded, as a header holds plain characters only.
-    let name: String = document.filename.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
-    Ok((
+    let name: String = filename.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
+    (
         [
             (header::HeaderName::from_static("x-document-filename"), name),
             (header::ACCESS_CONTROL_EXPOSE_HEADERS, "X-Document-Filename".to_string()),
-            (header::CONTENT_TYPE, document.media_type),
+            (header::CONTENT_TYPE, media_type),
             (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
             (header::CONTENT_SECURITY_POLICY, "sandbox".to_string()),
-            (header::CACHE_CONTROL, "private, max-age=3600".to_string()),
+            (header::CACHE_CONTROL, cache.to_string()),
         ],
         bytes,
     )
-        .into_response())
+        .into_response()
 }
 
 #[derive(Deserialize)]
@@ -1210,12 +1249,12 @@ async fn vendor_auto_check(State(store): State<App>, Extension(actor): Extension
 // ---- The books folder, its backup, and exports. ----
 
 /// The folder and its files belong to the owner alone; an agent's token does not reach them.
-fn owner_only(actor: &Actor) -> Result<(), ApiError> {
+pub(crate) fn owner_only(actor: &Actor) -> Result<(), ApiError> {
     Ok(skutrix_books_core::policy::ensure(actor, skutrix_books_core::policy::Action::Administer)?)
 }
 
 /// Something about the folders on this computer that stands in the way, in words for the owner.
-fn refused(why: String) -> ApiError {
+pub(crate) fn refused(why: String) -> ApiError {
     ApiError(StoreError::Conflict(why))
 }
 
@@ -1279,12 +1318,12 @@ async fn port_set(State(store): State<App>, Extension(actor): Extension<Actor>, 
     Ok(Json(port_json(&folder)))
 }
 
-fn shell_of(folder: &Folder) -> Result<Arc<dyn crate::folder::Shell>, ApiError> {
+pub(crate) fn shell_of(folder: &Folder) -> Result<Arc<dyn crate::folder::Shell>, ApiError> {
     folder.shell.clone().ok_or_else(|| refused("this is available in the desktop app only".into()))
 }
 
 /// Runs something that waits for the person at the computer.
-async fn ask<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Result<T, ApiError> {
+pub(crate) async fn ask<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Result<T, ApiError> {
     tokio::task::spawn_blocking(f).await.map_err(|e| refused(format!("the window could not be shown: {e}")))
 }
 

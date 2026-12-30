@@ -88,7 +88,7 @@ const REFUNDS: RoleNeed = RoleNeed {
     optional: Some("Taken off sales"),
 };
 
-/// The one account for sales tax the company collected and owes, whatever it was collected through.
+/// Sales tax that was collected and is still to be passed on. One account holds it, whether a platform or an invoice brought it.
 pub const SALES_TAX: AccountNeed = need("Taxes collected", "Sales tax the platform pays to you and you pass on.", &[Liability], "Sales tax payable", 2300, &[&["sales tax"]]);
 
 const TAXES: RoleNeed = RoleNeed {
