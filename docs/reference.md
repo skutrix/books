@@ -255,3 +255,12 @@ The Claude desktop app, Cowork included, starts local MCP servers instead of cal
 | interactive | Read, import, propose, revise, withdraw (no approvals) |
 
 Every agent should call `get_guide` first; it returns the conventions and the procedure for its role.
+
+## History from other software
+
+An assistant with a browser can copy the entries of past years from other accounting software. [Move from other software](https://skutrix.github.io/books/move/) has the steps and the prompt, with QuickBooks Online as the example.
+
+- Entries come in with `propose_journal_batch`: up to 1,000 in a batch, reviewed and posted together, all or none. No documents are asked for.
+- The same batch sent twice is not noticed and would be posted twice. The sender has to look first, in `list_proposals` for the batch's source and in `account_register` for the period.
+- `list_journal` returns the entries posted last, at most 1,000, and takes no dates. `account_register` does.
+- Bank lines that are already imported are not linked when a batch is posted. That happens at the next import, or with `match_bank_transaction`.
