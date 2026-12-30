@@ -138,7 +138,7 @@ async fn sample(State(store): State<App>, Path(company): Path<i64>, Json(setting
         taxes: Vec::new(),
         total_cents: 125_000,
         note: String::new(),
-        pay_url: None,
+        pay_online: None,
         letterhead: settings.into(),
     };
     Ok(file_answer("Sample.pdf", "application/pdf".into(), "no-store", invoicepdf::render(&paper)?))
@@ -223,6 +223,7 @@ async fn issue(State(store): State<App>, Extension(actor): Extension<Actor>, Ext
 
 async fn make_pay_link(State(store): State<App>, Extension(actor): Extension<Actor>, Extension(connections): Extension<Connections>, Path((company, id)): Path<(i64, i64)>) -> ApiResult<Value> {
     connections.make_pay_link(&store, &actor, company, id).await?;
+    keep(&store, &actor, company, PaperOf::Invoice(id)).await;
     ok(store.invoice(company, id, today()).await?)
 }
 
@@ -270,7 +271,7 @@ pub(crate) async fn pdf(store: &Store, actor: &Actor, company: i64, of: PaperOf)
     }
     let bytes = invoicepdf::render(&paper)?;
     if paper.number.is_some() && owner_only(actor).is_ok() {
-        store.keep_invoice_file(actor, company, of, &bytes).await?;
+        store.keep_invoice_file(actor, company, of, paper.pay_online.as_ref().map(|p| p.url.as_str()), &bytes).await?;
     }
     Ok((name, bytes))
 }

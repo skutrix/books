@@ -204,8 +204,15 @@ pub struct Paper {
     pub taxes: Vec<TaxTotal>,
     pub total_cents: i64,
     pub note: String,
-    /// Where the customer can pay it online.
-    pub pay_url: Option<String>,
+    pub pay_online: Option<PayOnline>,
+}
+
+/// Where the customer can pay an invoice online.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PayOnline {
+    /// The payment service, as customers know it: "Stripe".
+    pub service: String,
+    pub url: String,
 }
 
 /// Which PDF is meant.
@@ -694,7 +701,7 @@ impl Store {
             number: invoice.number,
             reference: invoice.reference,
             note: invoice.note,
-            pay_url: crate::paylinks::pay_link(&mut conn, invoice_id).await?.map(|l| l.url),
+            pay_online: crate::paylinks::pay_link(&mut conn, invoice_id).await?.map(|l| PayOnline { service: l.service, url: l.url }),
         };
         if let Some(id) = note_id {
             let (number, day, reason, net, taxes, total): (String, String, String, i64, String, i64) =
@@ -709,25 +716,57 @@ impl Store {
             (paper.issue_date, paper.due_date, paper.net_cents, paper.taxes, paper.total_cents) = (parse_day(&day)?, None, net, stored(&taxes)?, total);
             paper.note = String::new();
             paper.letterhead.payment_instructions = String::new();
-            paper.pay_url = None;
+            paper.pay_online = None;
         }
         Ok(paper)
     }
 
-    /// The PDF kept for an issued invoice or a credit note.
+    /// The PDF kept for an issued invoice or a credit note. None when there is none yet, or none with the payment link
+    /// that the invoice got since.
     pub async fn invoice_file(&self, company_id: i64, of: PaperOf) -> StoreResult<Option<Vec<u8>>> {
         let (column, id) = file_key(of);
+        if let PaperOf::Invoice(id) = of {
+            let later: Option<Option<Vec<u8>>> = sqlx::query_scalar(
+                "SELECT f.bytes FROM pay_links l JOIN invoices i ON i.id = l.invoice_id LEFT JOIN pay_link_files f ON f.pay_link_id = l.id
+                 WHERE l.invoice_id = ?1 AND i.company_id = ?2 AND l.on_pdf = 0 AND (l.closed_at IS NULL OR f.pay_link_id IS NOT NULL) ORDER BY l.id DESC LIMIT 1",
+            )
+            .bind(id)
+            .bind(company_id)
+            .fetch_optional(&self.pool)
+            .await?;
+            if let Some(bytes) = later {
+                return Ok(bytes);
+            }
+        }
         Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT bytes FROM invoice_files WHERE company_id = ?1 AND {column} = ?2"))).bind(company_id).bind(id).fetch_optional(&self.pool).await?)
     }
 
-    /// Keeps the PDF of an issued invoice or a credit note, so that every later copy is the same file. The first one stays.
-    pub async fn keep_invoice_file(&self, actor: &Actor, company_id: i64, of: PaperOf, bytes: &[u8]) -> StoreResult<()> {
+    /// Keeps the PDF of an issued invoice or a credit note, so that every later copy is the same file. The first one
+    /// stays. One with a payment link that came later is kept beside it. `pay_url` is the link on the PDF.
+    pub async fn keep_invoice_file(&self, actor: &Actor, company_id: i64, of: PaperOf, pay_url: Option<&str>, bytes: &[u8]) -> StoreResult<()> {
         ensure(actor, Action::Administer)?;
-        if self.paper(company_id, of).await?.number.is_none() {
+        let _guard = self.write.lock().await;
+        let paper = self.paper(company_id, of).await?;
+        if paper.number.is_none() {
             return invalid("the PDF of a draft is not kept, because the draft can still change");
         }
+        if paper.pay_online.as_ref().map(|p| p.url.as_str()) != pay_url {
+            // The link was made or closed while this was drawn. It is drawn again the next time.
+            return Ok(());
+        }
         let (column, id) = file_key(of);
-        let _guard = self.write.lock().await;
+        if let PaperOf::Invoice(id) = of {
+            let later: Option<i64> = sqlx::query_scalar("SELECT id FROM pay_links WHERE invoice_id = ?1 AND closed_at IS NULL AND on_pdf = 0").bind(id).fetch_optional(&self.pool).await?;
+            if let Some(link) = later {
+                sqlx::query("INSERT INTO pay_link_files (pay_link_id, bytes, sha256) VALUES (?1, ?2, ?3) ON CONFLICT DO NOTHING")
+                    .bind(link)
+                    .bind(bytes)
+                    .bind(hex::encode(Sha256::digest(bytes)))
+                    .execute(&self.pool)
+                    .await?;
+                return Ok(());
+            }
+        }
         sqlx::query(sqlx::AssertSqlSafe(format!("INSERT INTO invoice_files (company_id, {column}, bytes, sha256) VALUES (?1, ?2, ?3, ?4) ON CONFLICT DO NOTHING")))
             .bind(company_id)
             .bind(id)
@@ -742,7 +781,8 @@ impl Store {
     pub(crate) async fn own_invoice(&self, company_id: i64, sha256: &str) -> StoreResult<Option<String>> {
         Ok(sqlx::query_scalar(
             "SELECT COALESCE(i.number, n.number) FROM invoice_files f LEFT JOIN invoices i ON i.id = f.invoice_id LEFT JOIN credit_notes n ON n.id = f.credit_note_id
-             WHERE f.company_id = ?1 AND f.sha256 = ?2",
+             WHERE f.company_id = ?1 AND f.sha256 = ?2
+             UNION SELECT i.number FROM pay_link_files f JOIN pay_links l ON l.id = f.pay_link_id JOIN invoices i ON i.id = l.invoice_id WHERE i.company_id = ?1 AND f.sha256 = ?2",
         )
         .bind(company_id)
         .bind(sha256)

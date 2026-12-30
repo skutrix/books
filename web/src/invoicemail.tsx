@@ -3,9 +3,10 @@ import { Mail, Send } from 'lucide-react'
 import { useState } from 'react'
 import { api, type Company, type InvoiceEmail, type InvoiceLetter, type InvoicePageData, type SendingSetup } from './api'
 import { when } from './format'
+import { payService, usePaySetup } from './paylinks'
 import { useRefresh } from './refresh'
 import { go } from './router'
-import { Button, ErrorNote, Field, Input, Loading, Prose, Row, Section, Select, SidePanel, Switch, Table, Td, Textarea, Two } from './ui'
+import { Button, ErrorNote, Field, Input, Loading, Notice, Prose, Row, Section, Select, SidePanel, Switch, Table, Td, Textarea, Two } from './ui'
 import { useNotify } from './undo'
 
 const useSendingSetup = (company: Company) => useQuery({ queryKey: ['invoice-mail', company.id], queryFn: () => api<SendingSetup>(`/companies/${company.id}/invoice-mail`) })
@@ -124,7 +125,7 @@ export function SendPanel({ company, invoice, close }: { company: Company; invoi
       ) : (
         <div className="space-y-3">
           <p className="text-muted">Sending by email is off. Turn it on in the invoice settings, or save the PDF and send it yourself.</p>
-          <Button variant="primary" onClick={() => go('/invoices/settings/email')}>
+          <Button variant="primary" onClick={() => go('/invoices/settings/online')}>
             Set up
           </Button>
         </div>
@@ -136,6 +137,7 @@ export function SendPanel({ company, invoice, close }: { company: Company; invoi
 function LetterForm({ company, invoice, letter, close }: { company: Company; invoice: InvoicePageData; letter: InvoiceLetter; close: () => void }) {
   const refresh = useRefresh()
   const notify = useNotify()
+  const pay = usePaySetup(company)
   const [form, setForm] = useState({ to: letter.to, subject: letter.subject, body: letter.body, copy: false })
   const send = useMutation({
     mutationFn: () => api(`/companies/${company.id}/invoices/${invoice.id}/email`, { method: 'POST', body: form }),
@@ -143,6 +145,15 @@ function LetterForm({ company, invoice, letter, close }: { company: Company; inv
       notify(`Sent ${invoice.number} to ${form.to}.`)
       close()
     },
+    onSettled: refresh,
+  })
+  const addLink = useMutation({
+    mutationFn: async () => {
+      await api(`/companies/${company.id}/invoices/${invoice.id}/pay-link`, { method: 'POST' })
+      return api<InvoiceLetter>(`/companies/${company.id}/invoices/${invoice.id}/email`)
+    },
+    // What the owner wrote stays, and the offer goes below it.
+    onSuccess: (now) => setForm((form) => ({ ...form, body: form.body === letter.body ? now.body : `${form.body.trimEnd()}\n\n${now.pay_line ?? ''}` })),
     onSettled: refresh,
   })
   return (
@@ -162,12 +173,28 @@ function LetterForm({ company, invoice, letter, close }: { company: Company; inv
       <Field label="Message" hint="The PDF of the invoice is attached.">
         <Textarea className="!h-64" value={form.body} onChange={(e) => setForm({ ...form, body: e.target.value })} />
       </Field>
+      {pay.data && !invoice.pay_link && !addLink.data && invoice.owed_cents > 0 && (
+        <Notice
+          action={
+            pay.data.connection ? (
+              <Button busy={addLink.isPending} onClick={() => addLink.mutate()}>
+                Add link
+              </Button>
+            ) : (
+              <Button onClick={() => go('/invoices/settings/online')}>Set up</Button>
+            )
+          }
+        >
+          {pay.data.connection ? 'This invoice has no payment link yet.' : `The customer cannot pay with ${payService(pay.data)}, because it is not turned on.`}
+        </Notice>
+      )}
+      <ErrorNote error={addLink.error} />
       <div className="flex items-center gap-3">
         <span className="flex-1">Send me a copy</span>
         <Switch label="Send me a copy" checked={form.copy} onChange={(copy) => setForm({ ...form, copy })} />
       </div>
       <ErrorNote error={send.error} />
-      <Button variant="primary" type="submit" icon={Send} busy={send.isPending} disabled={!form.to.trim() || !form.subject.trim() || !form.body.trim()}>
+      <Button variant="primary" type="submit" icon={Send} busy={send.isPending} disabled={addLink.isPending || !form.to.trim() || !form.subject.trim() || !form.body.trim()}>
         Send
       </Button>
     </form>

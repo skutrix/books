@@ -1,6 +1,7 @@
 //! Links with which a customer pays an invoice through a payment service: which account takes the money, the links
 //! that were made, and which of them should no longer take any. The service itself is the server's to talk to.
 
+use skutrix_books_core::platforms::platform;
 use skutrix_books_core::policy::{ensure, Action};
 use skutrix_books_core::{Actor, Feed};
 use rand::RngExt;
@@ -26,10 +27,13 @@ pub struct PayConnection {
 /// The link an invoice can be paid with now.
 #[derive(Debug, Clone, Serialize, FromRow)]
 pub struct PayLink {
+    /// The payment service, as customers know it: "Stripe".
+    #[sqlx(skip)]
+    pub service: String,
     pub url: String,
     pub amount_cents: i64,
-    /// Whether the PDF kept with the invoice shows it.
-    pub on_pdf: bool,
+    #[serde(skip)]
+    feed: Option<String>,
     pub created_at: String,
 }
 
@@ -59,7 +63,14 @@ pub struct OpenPayLink {
 }
 
 pub(crate) async fn pay_link(conn: &mut SqliteConnection, invoice_id: i64) -> StoreResult<Option<PayLink>> {
-    Ok(sqlx::query_as("SELECT url, amount_cents, on_pdf, created_at FROM pay_links WHERE invoice_id = ?1 AND closed_at IS NULL").bind(invoice_id).fetch_optional(conn).await?)
+    let link: Option<PayLink> = sqlx::query_as("SELECT l.url, l.amount_cents, b.feed, l.created_at FROM pay_links l JOIN bank_accounts b ON b.id = l.bank_account_id WHERE l.invoice_id = ?1 AND l.closed_at IS NULL")
+        .bind(invoice_id)
+        .fetch_optional(conn)
+        .await?;
+    Ok(link.map(|link| {
+        let service = link.feed.as_deref().and_then(Feed::parse).and_then(platform).map_or_else(|| "a card".into(), |p| p.name.to_string());
+        PayLink { service, ..link }
+    }))
 }
 
 impl Store {

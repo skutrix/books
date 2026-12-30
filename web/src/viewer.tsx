@@ -46,7 +46,7 @@ export function saveFile(file: { url: string; filename: string }) {
 }
 
 /** The pages of a PDF, drawn here rather than handed to the browser, which may offer to save the file instead of showing it. */
-function PdfPages({ bytes }: { bytes: ArrayBuffer }) {
+function PdfPages({ bytes, links }: { bytes: ArrayBuffer; links?: boolean }) {
   const holder = useRef<HTMLDivElement>(null)
   const [error, setError] = useState<unknown>(null)
   const [pages, setPages] = useState<number | null>(null)
@@ -66,23 +66,43 @@ function PdfPages({ bytes }: { bytes: ArrayBuffer }) {
         const width = Math.min(target.clientWidth || 900, 1100)
         const scale = (width / page.getViewport({ scale: 1 }).width) * Math.min(window.devicePixelRatio || 1, 2)
         const viewport = page.getViewport({ scale })
+        const sheet = document.createElement('div')
+        sheet.className = 'relative mx-auto mb-3'
+        sheet.style.maxWidth = `${width}px`
         const canvas = document.createElement('canvas')
         canvas.width = viewport.width
         canvas.height = viewport.height
         canvas.style.width = '100%'
-        canvas.style.maxWidth = `${width}px`
-        canvas.className = 'mx-auto mb-3 block bg-white shadow-[0_1px_4px_rgb(23_33_29/0.18)]'
+        canvas.className = 'block bg-white shadow-[0_1px_4px_rgb(23_33_29/0.18)]'
         canvas.setAttribute('role', 'img')
         canvas.setAttribute('aria-label', `Page ${n} of ${pdf.numPages}`)
-        target.appendChild(canvas)
+        sheet.appendChild(canvas)
+        target.appendChild(sheet)
         await page.render({ canvas, viewport }).promise
+        if (!links) continue
+        for (const { url, rect } of await page.getAnnotations()) {
+          if (!String(url).startsWith('https://')) continue
+          const [left, top] = viewport.convertToViewportPoint(rect[0], rect[1])
+          const [right, bottom] = viewport.convertToViewportPoint(rect[2], rect[3])
+          const link = document.createElement('a')
+          Object.assign(link, { href: url, target: '_blank', rel: 'noreferrer', title: url, className: 'absolute rounded-sm hover:bg-accent/15' })
+          link.setAttribute('aria-label', `Open ${url}`)
+          const share = (part: number, whole: number) => `${(part / whole) * 100}%`
+          Object.assign(link.style, {
+            left: share(Math.min(left, right), viewport.width),
+            top: share(Math.min(top, bottom), viewport.height),
+            width: share(Math.abs(right - left), viewport.width),
+            height: share(Math.abs(bottom - top), viewport.height),
+          })
+          sheet.appendChild(link)
+        }
       }
     })().catch((e) => !stopped && setError(e))
     return () => {
       stopped = true
       target?.replaceChildren()
     }
-  }, [bytes])
+  }, [bytes, links])
   return (
     <>
       <ErrorNote error={error} />
@@ -92,9 +112,12 @@ function PdfPages({ bytes }: { bytes: ArrayBuffer }) {
   )
 }
 
-/** A kept file as it looks. `fallback` is shown for kinds that cannot be drawn here. */
-export function FileView({ loaded, fallback }: { loaded: Loaded; fallback?: string | null }) {
-  if (loaded.mediaType === 'application/pdf') return <PdfPages bytes={loaded.bytes} />
+/**
+ * A kept file as it looks. `fallback` is shown for kinds that cannot be drawn here. `links` makes a PDF's links work,
+ * which is for files the app made itself: one from a stranger could lead anywhere.
+ */
+export function FileView({ loaded, fallback, links }: { loaded: Loaded; fallback?: string | null; links?: boolean }) {
+  if (loaded.mediaType === 'application/pdf') return <PdfPages bytes={loaded.bytes} links={links} />
   if (IMAGES.includes(loaded.mediaType)) return <img src={loaded.url} alt={loaded.filename} className="mx-auto max-w-full bg-white shadow-[0_1px_4px_rgb(23_33_29/0.18)]" />
   const text = loaded.text ?? fallback
   if (text) return <pre className="rounded-md bg-surface p-4 font-mono text-xs whitespace-pre-wrap">{text}</pre>

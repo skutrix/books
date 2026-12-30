@@ -1,44 +1,55 @@
 import { useMutation } from '@tanstack/react-query'
 import { ImageUp, Trash2 } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { useRef, useState } from 'react'
 import { api, base64Of, type Account, type Company, type InvoiceSetup } from '../api'
 import { AccountPicker } from '../combobox'
 import { useAccounts, useInvoiceSetup, useSettled } from '../invoicing'
 import { SendingSettings } from '../invoicemail'
 import { PayLinkSettings } from '../paylinks'
 import { useRefresh } from '../refresh'
-import { goBack } from '../router'
-import { Button, ErrorNote, Field, Fold, Input, Loading, PageTitle, Section, Textarea } from '../ui'
+import { go, goBack } from '../router'
+import { Button, ErrorNote, Field, Fold, Input, Loading, PageTitle, Section, Tabs, Textarea } from '../ui'
 import { useNotify } from '../undo'
 import { FileView, useFile } from '../viewer'
+
+const PARTS = [
+  { id: 'template', label: 'Template' },
+  { id: 'online', label: 'Online payments and email' },
+] as const
 
 export function InvoiceSettingsPage({ company, part }: { company: Company; part?: string }) {
   const setup = useInvoiceSetup(company)
   const accounts = useAccounts(company)
   const error = setup.error ?? accounts.error
+  const shown = part === 'online' ? 'online' : 'template'
   return (
     <div className="max-w-6xl">
       <PageTitle back={() => goBack('/invoices')} title="Invoice settings" />
-      <ErrorNote error={error} />
-      {setup.data && accounts.data ? <SettingsForm company={company} part={part} setup={setup.data} accounts={accounts.data} /> : !error && <Loading />}
+      <Tabs label="Invoice settings" value={shown} onChange={(to) => go(to === 'online' ? '/invoices/settings/online' : '/invoices/settings', true)} tabs={[...PARTS]} />
+      {shown === 'online' && (
+        <div className="max-w-xl space-y-8">
+          <PayLinkSettings company={company} />
+          <SendingSettings company={company} />
+        </div>
+      )}
+      {/* Kept while the other part is open, so that what was typed is not lost. */}
+      <div hidden={shown !== 'template'}>
+        <ErrorNote error={error} />
+        {setup.data && accounts.data ? <TemplateForm company={company} setup={setup.data} accounts={accounts.data} /> : !error && <Loading />}
+      </div>
     </div>
   )
 }
 
 const whole = (text: string) => (/^\d+$/.test(text.trim()) ? Number(text) : null)
 
-function SettingsForm({ company, part, setup, accounts }: { company: Company; part?: string; setup: InvoiceSetup; accounts: Account[] }) {
+function TemplateForm({ company, setup, accounts }: { company: Company; setup: InvoiceSetup; accounts: Account[] }) {
   const refresh = useRefresh()
   const notify = useNotify()
   const [form, setForm] = useState(setup.settings)
   const [terms, setTerms] = useState(String(form.terms_days))
   const [first, setFirst] = useState(String(form.first_number))
   const file = useRef<HTMLInputElement>(null)
-  const extras = useRef<HTMLDivElement>(null)
-  // Opened from an invoice for one of the parts below the form.
-  useEffect(() => {
-    if (part) extras.current?.scrollIntoView({ block: 'center' })
-  }, [part])
   const base = `/companies/${company.id}`
   const text = (key: 'name' | 'address' | 'contact' | 'tax_id' | 'payment_instructions' | 'footer' | 'prefix' | 'color') => ({ value: form[key], onChange: (e: { target: { value: string } }) => setForm({ ...form, [key]: e.target.value }) })
   const terms_days = whole(terms)
@@ -148,10 +159,6 @@ function SettingsForm({ company, part, setup, accounts }: { company: Company; pa
             Save
           </Button>
         </form>
-        <div ref={extras} className="space-y-8">
-          <PayLinkSettings company={company} />
-          <SendingSettings company={company} />
-        </div>
       </div>
       <section aria-label="Sample invoice" className="min-h-[40rem] rounded-md bg-paper p-4">
         <ErrorNote error={sample.error} />

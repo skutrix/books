@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 
+use skutrix_books_core::doctext::extract_text;
 use skutrix_books_server::secrets::{MemorySecrets, SecretStore};
 use skutrix_books_server::{start, Config, Running};
 use axum::extract::{Path, Query, State};
@@ -144,6 +145,12 @@ impl World {
         let response = request.send().await.unwrap();
         let status = StatusCode::from_u16(response.status().as_u16()).unwrap();
         (status, response.json().await.unwrap_or(Value::Null))
+    }
+
+    async fn pdf_text(&self, path: &str) -> String {
+        let response = self.client.get(format!("http://{}/api{path}", self.running.addr)).bearer_auth(&self.running.ui_token).send().await.unwrap();
+        let bytes = response.bytes().await.unwrap();
+        extract_text("application/pdf", &bytes).unwrap_or_default()
     }
 
     async fn token(&self, role: &str) -> String {
@@ -423,8 +430,15 @@ async fn an_invoice_is_paid_through_a_link_once_the_owner_turned_links_on() {
     assert_eq!((status, &setup["connection"]["bank_account_id"]), (StatusCode::OK, account), "{setup}");
     assert!(!setup.to_string().contains(LINKS_KEY));
 
+    // Its PDF was kept without a link. A link that is made later is on the PDF from then on, and in the email.
+    let pdf = format!("{base}/invoices/{first}/pdf");
+    assert!(!world.pdf_text(&pdf).await.contains("Pay online"));
     let (status, page) = post(format!("/invoices/{first}/pay-link"), json!({})).await;
-    assert_eq!((status, &page["pay_link"]["url"], &page["pay_link"]["on_pdf"]), (StatusCode::OK, &json!("https://pay.example.com/1"), &json!(true)), "{page}");
+    let text = world.pdf_text(&pdf).await;
+    assert!(text.contains("Pay online with Stripe") && text.contains("https://pay.example.com/1"), "{text}");
+    let (_, letter) = world.api(&ui, "GET", &format!("{base}/invoices/{first}/email"), None).await;
+    assert!(letter["body"].as_str().unwrap().contains("pay online with Stripe, by card:\nhttps://pay.example.com/1"), "{letter}");
+    assert_eq!((status, &page["pay_link"]["url"], &page["pay_link"]["service"]), (StatusCode::OK, &json!("https://pay.example.com/1"), &json!("Stripe")), "{page}");
     assert_eq!(world.api(&maker, "POST", &format!("{base}/invoices/{first}/pay-link"), Some(json!({}))).await.0, StatusCode::FORBIDDEN);
     let asked = world.fake.lock().unwrap().links[0].clone();
     let number = page["number"].as_str().unwrap();

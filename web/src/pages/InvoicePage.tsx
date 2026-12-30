@@ -73,7 +73,7 @@ function IssuePanel({ company, invoice, close }: { company: Company; invoice: In
             {canLink ? (
               <Switch label={`Let the customer pay with ${payService(setup.data)}`} checked={pay_link} onChange={(on) => setRefused(!on)} />
             ) : (
-              <Button onClick={() => go('/invoices/settings/pay')}>Set up</Button>
+              <Button onClick={() => go('/invoices/settings/online')}>Set up</Button>
             )}
           </div>
         )}
@@ -157,8 +157,8 @@ export function InvoicePage({ company, id }: { company: Company; id: number }) {
   const [panel, setPanel] = useState<Panel>(null)
   const i = page.data
   const draft = i?.state === 'draft'
-  // An issued invoice's PDF never changes. A draft's follows the draft and the settings.
-  const pdf = useFile(i ? `${base}/pdf?as_of=${draft ? Math.max(page.dataUpdatedAt, setup.dataUpdatedAt) : 'issued'}` : null)
+  // An issued invoice's PDF only changes when it gets a payment link. A draft's follows the draft and the settings.
+  const pdf = useFile(i ? `${base}/pdf?as_of=${draft ? Math.max(page.dataUpdatedAt, setup.dataUpdatedAt) : encodeURIComponent(i.pay_link?.url ?? 'issued')}` : null)
   const save = useSavePdf(company)
   const remove = useMutation({
     mutationFn: () => api(`${base}/delete`, { method: 'POST' }),
@@ -265,7 +265,7 @@ export function InvoicePage({ company, id }: { company: Company; id: number }) {
       <div className="grid items-start gap-x-8 gap-y-6 @4xl:grid-cols-[minmax(0,1fr)_20rem]">
         <div className="min-h-96 rounded-md bg-paper p-4 @max-4xl:order-2">
           <ErrorNote error={pdf.error} />
-          {pdf.loaded ? <FileView loaded={pdf.loaded} /> : !pdf.error && <Loading />}
+          {pdf.loaded ? <FileView loaded={pdf.loaded} links /> : !pdf.error && <Loading />}
         </div>
         <div className="space-y-6">
           <Facts
@@ -286,7 +286,7 @@ export function InvoicePage({ company, id }: { company: Company; id: number }) {
               {i.customer} has {money(i.customer_credit_cents)} of credit that can pay this.
             </Notice>
           )}
-          {open && i.owed_cents > 0 && <PayLinkSection company={company} invoice={i} />}
+          {(draft ? i.total_cents > 0 : open && i.owed_cents > 0) && <PayLinkSection company={company} invoice={i} />}
           {i.emails.length > 0 && <SentEmails emails={i.emails} />}
           {i.credit_notes.length > 0 && (
             <Section title="Credit notes">

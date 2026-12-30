@@ -82,12 +82,12 @@ export function PayLinkSettings({ company }: { company: Company }) {
   )
 }
 
-/** The link of an issued invoice that is still owed, or the way to one. */
+/** The link of an invoice that is still owed, or why it has none and the way to one. */
 export function PayLinkSection({ company, invoice }: { company: Company; invoice: InvoicePageData }) {
   const refresh = useRefresh()
   const notify = useNotify()
   const setup = usePaySetup(company)
-  const make = useMutation({ mutationFn: () => api(`/companies/${company.id}/invoices/${invoice.id}/pay-link`, { method: 'POST' }), onSuccess: () => notify('Made the payment link.'), onSettled: refresh })
+  const make = useMutation({ mutationFn: () => api(`/companies/${company.id}/invoices/${invoice.id}/pay-link`, { method: 'POST' }), onSuccess: () => notify('Added the payment link.'), onSettled: refresh })
   const link = invoice.pay_link
   if (!setup.data) return <ErrorNote error={setup.error} />
   return (
@@ -101,23 +101,25 @@ export function PayLinkSection({ company, invoice }: { company: Company; invoice
             <IconButton icon={Copy} label="Copy the link" className="!size-7" onClick={() => navigator.clipboard.writeText(link.url).then(() => notify('Copied the link.'), () => notify('Could not copy. Select the text instead.'))} />
           </div>
           <p className="text-xs text-muted">
-            For one payment of {money(link.amount_cents)}, made {when(link.created_at)}. {link.on_pdf ? 'It is on the PDF.' : 'The PDF was made before the link, so send the link with it.'}
+            For one payment of {money(link.amount_cents)}, made {when(link.created_at)}. It is on the PDF and in the email.
           </p>
         </div>
-      ) : setup.data.connection ? (
+      ) : !setup.data.connection ? (
         <div className="space-y-2">
-          <p className="text-muted">The customer opens the link and pays {money(invoice.owed_cents)} by card.</p>
-          <Button icon={CreditCard} busy={make.isPending} onClick={() => make.mutate()}>
-            Make a payment link
-          </Button>
-          <ErrorNote error={make.error} />
-        </div>
-      ) : (
-        <div className="space-y-2">
-          <p className="text-muted">Customers can pay by card once you turn this on.</p>
-          <Button icon={CreditCard} onClick={() => go('/invoices/settings/pay')}>
+          <p className="text-muted">This invoice has no payment link, because paying with {payService(setup.data)} is not turned on.</p>
+          <Button icon={CreditCard} onClick={() => go('/invoices/settings/online')}>
             Set up
           </Button>
+        </div>
+      ) : invoice.state === 'draft' ? (
+        <p className="text-muted">The payment link is added when you issue the invoice, because it needs the invoice’s number. The draft does not show it yet.</p>
+      ) : (
+        <div className="space-y-2">
+          <p className="text-muted">This invoice has no payment link yet. With one, the customer can pay {money(invoice.owed_cents)} by card. It is added to the PDF.</p>
+          <Button icon={CreditCard} busy={make.isPending} onClick={() => make.mutate()}>
+            Add a payment link
+          </Button>
+          <ErrorNote error={make.error} />
         </div>
       )}
     </Section>
