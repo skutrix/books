@@ -22,7 +22,8 @@
       "nsis": {
         "installerIcon": "icons/icon.ico",
         "uninstallerIcon": "icons/icon.ico",
-        "sidebarImage": "icons/installer-side.bmp"
+        "sidebarImage": "icons/installer-side.bmp",
+        "installerHooks": "installer.nsh"
       }
     }
   },

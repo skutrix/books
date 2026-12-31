@@ -100,6 +100,27 @@ jobs:
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked --no-fail-fast
 
+  # Installs, updates and uninstalls, with a small program in place of the app. Not skipped with the Rust job: most of the
+  # installer comes from Tauri's bundler, and a new version of that changes only pnpm-lock.yaml.
+  installer:
+    name: Windows installer
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 10
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: crates/app/installer-test.ps1
+        shell: pwsh
+
   policy:
     name: Dependencies and secrets
     runs-on: ubuntu-latest
@@ -117,13 +138,13 @@ jobs:
   ok:
     name: CI
     if: always()
-    needs: [changes, web, rust, policy]
+    needs: [changes, web, rust, installer, policy]
     runs-on: ubuntu-latest
     steps:
       # Every job has to have succeeded. One that never got a computer to run on counts neither as failed nor as cancelled.
       # Only the Rust job may be skipped, and only when the first job said so.
       - env:
-          RESULTS: ${{ needs.changes.result }} ${{ needs.web.result }} ${{ needs.policy.result }}
+          RESULTS: ${{ needs.changes.result }} ${{ needs.web.result }} ${{ needs.installer.result }} ${{ needs.policy.result }}
           RUST: ${{ needs.changes.outputs.rust }} ${{ needs.rust.result }}
         run: |
           echo "$RESULTS, Rust: $RUST"
