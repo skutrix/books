@@ -11,6 +11,7 @@ Everything is in one folder: `books.db` and `documents/`. Settings, under Books 
 - **Cloud folders.** Do not keep the live folder in Google Drive, OneDrive, Dropbox or iCloud: the service copies the database while it is being written, which can damage it. The app warns when it recognizes one. Use a backup instead.
 - **Backup** (`crates/server/src/backup.rs`): every day while the app runs, and on demand, to `Skutrix Books backup` inside a folder the owner chooses, which may be a cloud folder. It holds a finished snapshot of the database, every document checked against its fingerprint, and the last 14 daily databases under `earlier/`. A damaged file never replaces the good copy, and a document deleted from the books stays in the backup. The backup is not encrypted.
 - **To restore**, copy `Skutrix Books backup` to this computer and open the copy.
+- **Uninstalling on Windows** (`crates/app/installer.nsh`) keeps the books. "Delete the application data" also deletes the app's own folders, except when there are books or a copy of them inside: then nothing in those folders is deleted, and the uninstaller says where the books are.
 
 **Export** (on Reports, `crates/server/src/export.rs`) makes one zip for any span of dates, or of everything the books hold (all dates, and documents that support nothing). The desktop app asks where to save it and under what name; a browser that can ask does too, and others put it in their downloads folder:
 
@@ -34,6 +35,7 @@ The desktop app looks for newer versions of itself when it starts and once a day
 - **Nothing is installed until the owner says so,** and not while a job is running. The app downloads the new version and checks that it was signed with the project's own key for that version. Anything else is refused.
 - **Before it installs,** the database is copied to `books-before-update.db` in the books folder, in place of the copy from the update before. A newer version may change the database so that the older one cannot open it. To go back, quit the app, install the older version and put that copy in the place of `books.db`; what was added since is then lost.
 - **The app closes and opens again.** An open chat ends. On Windows so do connections from other programs on this computer, such as the Claude desktop app: start those programs again.
+- **On Windows** the downloaded installer updates too: opened over an older version, it installs in the same folder without asking, and leaves the books and settings alone. It asks only when the version installed is newer.
 - **On Linux** only the AppImage updates itself. With the `.deb` package the app says that there is a newer version and links to it. A server without the desktop app does not look.
 
 The licences of the software from others inside the app are in `LICENSES.zip`, which is installed with it. Settings, under Version, links to it. `pnpm notices` writes it when the app is built.
